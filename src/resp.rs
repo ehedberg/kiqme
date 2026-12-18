@@ -134,6 +134,7 @@ pub enum Reply<'a> {
     Boolean(bool),
     Double(f64),
     Array(Vec<Self>),
+    Scored(Vec<(Vec<u8>, f64)>),
     Set(Vec<Self>),
     Map(Vec<(Self, Self)>),
 }
@@ -171,6 +172,15 @@ impl Reply<'_> {
             Self::Double(n) => {
                 let s = if n.is_nan() {
                     "nan".into()
+                } else if n.is_finite() && *n != 0.0 && (n.abs() < 1e-6 || n.abs() >= 1e19) {
+                    let raw = format!("{n:e}");
+                    let (digits, exponent) = raw.split_once('e').unwrap();
+                    let exponent: i32 = exponent.parse().unwrap();
+                    if exponent >= 0 {
+                        format!("{digits}e+{exponent}")
+                    } else {
+                        raw
+                    }
                 } else {
                     n.to_string()
                 };
@@ -178,6 +188,16 @@ impl Reply<'_> {
                     write!(out, ",{s}\r\n")?;
                 } else {
                     Reply::Bulk(s.as_bytes()).encode(protocol, out)?;
+                }
+            }
+            Self::Scored(rows) => {
+                write!(out, "*{}\r\n", rows.len() * if v3 { 1 } else { 2 })?;
+                for (member, score) in rows {
+                    if v3 {
+                        out.extend_from_slice(b"*2\r\n");
+                    }
+                    Reply::Bulk(member).encode(protocol, out)?;
+                    Reply::Double(*score).encode(protocol, out)?;
                 }
             }
             Self::Array(items) | Self::Set(items) => {

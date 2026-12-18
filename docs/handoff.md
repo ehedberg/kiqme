@@ -2,11 +2,15 @@
 
 ## Checkpoint · December 18, 2026
 
-**Immediate jobs work end to end.** Eric ran the unmodified Sidekiq 8.1.9
-client and BasicFetch against kiqme over localhost TCP. The smoke test
-verified queue name, JID and arguments. It fetches the job without running
-its Ruby method. Full worker boot, scheduled promotion, retries and the
-Sidekiq test suite against kiqme are still unverified or unsupported.
+**Immediate and scheduled jobs work end to end.** The Ruby smoke test uses
+unmodified Sidekiq 8.1.9 client, Scheduled::Enq and BasicFetch over TCP.
+It verifies queue name, JID and arguments without running the Ruby job method.
+It also flushes the script cache between promotions and verifies Sidekiq's
+NOSCRIPT reload/retry, while leaving a future job scheduled. Full worker
+boot and retry/dead-job flows remain unverified or unsupported.
+Eric reported the sorted-set milestone reduced Sidekiq suite results from
+30 failures / 258 errors to 22 failures / 196 errors; the full suite has
+not been rerun for the scripting milestone.
 
 The [README](../README.md) lists the implemented command subset. The initial
 checkout was on main with no commits at this checkpoint. A fresh clone
@@ -27,7 +31,7 @@ cargo test --test resp -- --ignored
 cargo run
 ```
 
-The regular suite had nine passing tests and one ignored TCP test.
+The regular suite now has 16 passing tests and one ignored TCP test.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
@@ -36,9 +40,11 @@ redis-cli -p 6380 -3 PING
 ruby -I../sidekiq/lib examples/sidekiq_smoke.rb
 ```
 
-Expect PONG and a line beginning with `Fetched`. The script uses a unique
-queue in database 0 and cleans up its list and queue registration. Use
-a disposable kiqme process. There is no authentication or persistence.
+Expect PONG, three `Fetched` lines and a promotion/NOSCRIPT verification
+message. The script uses a unique queue, cleans up its own scheduled members,
+list and queue registration, and accepts a REDIS_URL override. Use a
+**disposable kiqme process**: it operates on the global schedule set and
+flushes the shared script cache. There is no authentication or persistence.
 
 If Ruby cannot find the gems, the local rbenv Ruby 4.0.7 installation
 had the dependencies. Try `RBENV_VERSION=4.0.7 rbenv exec ruby -I../sidekiq/lib examples/sidekiq_smoke.rb`.
@@ -93,22 +99,48 @@ ZADD accounts for 22,245 records and ZPOPMIN for 1,508. Test setup and
 commands executed inside scripts can skew frequencies. These counts
 describe the test run, not production throughput or compatibility.
 
-**Suggested next milestone — scheduled jobs.** No implementation strategy
-for sorted sets or scripting has been chosen.
+**Sorted-set milestone implemented.** ZADD (NX/XX/CH), ZCARD, ZRANGE
+(rank/BYSCORE, REV, LIMIT, WITHSCORES), ZREM, ZPOPMIN and both rank/score
+range removals are available. Members map to normalized, non-NaN f64 scores;
+range/pop operations sort by score and member bytes under the database lock.
+This is O(n log n) per query/pop with O(n) temporary storage, suitable for
+compatibility development rather than a production scheduler. Empty sets
+remove their keys; updates preserve expiry. RESP2 scored replies are flat;
+RESP3 uses nested pairs with doubles. ZINCRBY, ZSCAN, BYLEX and ZADD
+INCR/GT/LT remain unsupported.
 
-1. Inspect `../sidekiq/lib/sidekiq/{client,scheduled,job_retry,api}.rb`.
-   Start with ZADD, ZCARD, ZRANGE, ZREM and ZPOPMIN. Check score updates,
-   equal-score byte ordering, negative ranks, BYSCORE bounds, LIMIT,
-   WITHSCORES response shapes and removal of empty keys against Redis.
-2. Treat promotion as a separate atomic operation. In this checkout,
-   scheduled.rb loads LUA_ZPOPBYSCORE with SCRIPT LOAD and calls EVALSHA.
-   It finds one due member with ZRANGE BYSCORE LIMIT and removes it with
-   ZREM. ZPOPMIN alone could consume a future job. Decide how to support
-   that script and NOSCRIPT recovery before claiming scheduler compatibility.
-3. Test two pollers racing for one due job while a future job stays put.
-   Then extend the Ruby smoke test to schedule, promote and fetch a job.
-   Retry insertion uses the retry sorted set. Dead-job cleanup also uses
-   MULTI/EXEC and range removal.
+Validation compared 618 command replies with local Redis across RESP2/3,
+including binary ties, updates, reverse/exclusive ranges, removal, empty
+keys, infinities and scientific score notation. The permanent wire tests
+cover ranges, errors, expiry, conditions and scored response shapes.
+
+**Scheduler scripting milestone implemented.** `scripts/sidekiq_zpopbyscore.lua`
+contains the exact Sidekiq Lua constant. SCRIPT LOAD compares source bytes,
+returns its precomputed SHA1 and marks the script loaded in a server-wide
+cache shared by cloned Stores. SCRIPT EXISTS and SCRIPT FLUSH (plain, SYNC
+or ASYNC) inspect/clear that cache. ASYNC currently clears synchronously.
+FLUSHDB leaves the cache intact. EVALSHA returns NOSCRIPT for missing hashes;
+Sidekiq reloads and retries. The Ruby smoke test checks source and digest
+against the adjacent Sidekiq checkout, so upstream script changes fail clearly.
+
+EVALSHA accepts exactly one key and one score argument for this script. It
+runs native ZRANGE BYSCORE LIMIT 0 1 and ZREM under a single database lock,
+with no async waits. Script lookup releases its cache lock before taking the
+database lock; a resolved invocation may finish after a concurrent flush.
+Missing/no-due results use RESP2/3 nulls. Expiry, score validation and type
+errors reuse the native command behavior; Lua stack/error decoration is not
+emulated. Unsupported source bytes are rejected at LOAD. General Lua, EVAL,
+SCRIPT KILL/DEBUG and arbitrary scripts remain unsupported.
+
+Wire tests cover the cache lifecycle across connections/databases, FLUSHDB,
+argument errors, expiry, RESP2/3 results and two concurrent pollers racing
+for one due member while a future member stays put (20 rounds). The extended
+Ruby smoke passed against a disposable server, including cache recovery.
+
+Next steps: use remaining Sidekiq suite failures to prioritize transactions,
+hashes or additional sorted-set forms. Retry insertion already uses ZADD,
+but full retry/dead-job cleanup also needs MULTI/EXEC. Keep changes guided by
+actual call sites and observable wire behavior.
 
 Other gaps include hashes, transactions, scanning, metrics and INFO.
 Check the actual worker startup path before prioritizing them. The current

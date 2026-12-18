@@ -111,3 +111,20 @@ async fn exercise<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
     assert!(result.contains("\r\n*14\r\n"));
     assert!(result.ends_with("+PONG\r\n$1\r\n\0\r\n-ERR Protocol error: unexpected type\r\n"));
 }
+
+#[test]
+fn sorted_scores_preserve_binary_members_and_float_notation() {
+    let reply = Scored(vec![(vec![0, 255], 1e-8), (b"large".to_vec(), 1e20)]);
+    let mut buf = vec![];
+    reply.encode(V2, &mut buf).unwrap();
+    assert_eq!(
+        buf,
+        b"*4\r\n$2\r\n\0\xff\r\n$4\r\n1e-8\r\n$5\r\nlarge\r\n$5\r\n1e+20\r\n"
+    );
+    buf.clear();
+    reply.encode(V3, &mut buf).unwrap();
+    assert_eq!(
+        buf,
+        b"*2\r\n*2\r\n$2\r\n\0\xff\r\n,1e-8\r\n*2\r\n$5\r\nlarge\r\n,1e+20\r\n"
+    );
+}

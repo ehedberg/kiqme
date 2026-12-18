@@ -103,3 +103,148 @@ async fn disconnected_worker_stops_waiting() {
     send(&mut producer, "LPUSH q job\nLLEN q").await;
     expect(&mut producer, ":1\r\n:1\r\n").await;
 }
+
+#[tokio::test]
+async fn sorted_set_updates_ranges_and_removals() {
+    let mut c = connect(&Store::default());
+    send(&mut c, "ZADD z 2 b 1 c 1 a\nZADD z 3 b\nZCARD z\nZRANGE z 0 -1 WITHSCORES\nZRANGE z 0 1 REV\nZRANGE z (1 +inf BYSCORE LIMIT 0 1\nZREM z c c\nZPOPMIN z 2\nTYPE z").await;
+    expect(&mut c, ":3\r\n:0\r\n:3\r\n*6\r\n$1\r\na\r\n$1\r\n1\r\n$1\r\nc\r\n$1\r\n1\r\n$1\r\nb\r\n$1\r\n3\r\n*2\r\n$1\r\nb\r\n$1\r\nc\r\n*1\r\n$1\r\nb\r\n:1\r\n*4\r\n$1\r\na\r\n$1\r\n1\r\n$1\r\nb\r\n$1\r\n3\r\n+none\r\n").await;
+}
+
+#[tokio::test]
+async fn sorted_set_errors_expiry_and_conditions() {
+    let mut c = connect(&Store::default());
+    send(&mut c, "ZADD z 1 a nan b\nEXISTS z\nZADD z XX 1 a\nEXISTS z\nZADD z 1 a\nZADD z NX 2 a\nZADD z XX CH 2 a\nPEXPIRE z 5\nZADD z 3 b").await;
+    expect(
+        &mut c,
+        "-ERR value is not a valid float\r\n:0\r\n:0\r\n:0\r\n:1\r\n:0\r\n:1\r\n:1\r\n:1\r\n",
+    )
+    .await;
+    sleep(Duration::from_millis(15)).await;
+    send(&mut c, "ZCARD z\nZADD z 1 a 2 b 3 c\nZREMRANGEBYSCORE z (1 2\nZREMRANGEBYRANK z -1 -1\nZRANGE z 0 -1\nSET wrong x\nZCARD wrong\nZRANGE z x 1\nZPOPMIN z -1").await;
+    expect(&mut c, ":0\r\n:3\r\n:1\r\n:1\r\n*1\r\n$1\r\na\r\n+OK\r\n-WRONGTYPE Operation against a key holding the wrong kind of value\r\n-ERR value is not an integer or out of range\r\n-ERR value is not an integer or out of range\r\n").await;
+}
+
+#[tokio::test]
+async fn sorted_set_resp3_scores() {
+    let mut c = connect(&Store::default());
+    send(&mut c, "HELLO 3\nPING").await;
+    // Consume HELLO without coupling this test to its metadata.
+    let mut hello = Vec::new();
+    loop {
+        let byte = c.read_u8().await.unwrap();
+        hello.push(byte);
+        if hello.ends_with(b"+PONG\r\n") {
+            break;
+        }
+    }
+    send(
+        &mut c,
+        "ZADD z -0 a +inf b\nZRANGE z 0 -1 WITHSCORES\nZPOPMIN z\nZPOPMIN missing",
+    )
+    .await;
+    expect(&mut c, ":2\r\n*2\r\n*2\r\n$1\r\na\r\n,0\r\n*2\r\n$1\r\nb\r\n,inf\r\n*1\r\n*2\r\n$1\r\na\r\n,0\r\n*0\r\n").await;
+}
+
+const SCHEDULER_SCRIPT: &[u8] = include_bytes!("../scripts/sidekiq_zpopbyscore.lua");
+const SCHEDULER_SHA: &str = "000a4c2f82df69db1780053377a2c9b0741570e0";
+const NOSCRIPT: &str = "-NOSCRIPT No matching script. Please use EVAL.\r\n";
+
+async fn load_scheduler(c: &mut DuplexStream) {
+    let mut wire = b"*3\r\n$6\r\nSCRIPT\r\n$4\r\nLOAD\r\n".to_vec();
+    wire.extend_from_slice(format!("${}\r\n", SCHEDULER_SCRIPT.len()).as_bytes());
+    wire.extend_from_slice(SCHEDULER_SCRIPT);
+    wire.extend_from_slice(b"\r\n");
+    c.write_all(&wire).await.unwrap();
+    expect(c, &format!("$40\r\n{SCHEDULER_SHA}\r\n")).await;
+}
+
+#[tokio::test]
+async fn script_cache_is_shared_and_survives_flushdb() {
+    let store = Store::default();
+    let mut a = connect(&store);
+    let mut b = connect(&store);
+    send(&mut a, &format!("EVALSHA {SCHEDULER_SHA} 1 schedule 10")).await;
+    expect(&mut a, NOSCRIPT).await;
+    load_scheduler(&mut a).await;
+    load_scheduler(&mut a).await; // Loading is idempotent.
+    send(&mut b, &format!("SELECT 1\nSCRIPT EXISTS {SCHEDULER_SHA} unknown\nZADD schedule 10 due 11 future\nEVALSHA {SCHEDULER_SHA} 1 schedule 10\nZCARD schedule\nFLUSHDB\nSCRIPT EXISTS {SCHEDULER_SHA}\nSCRIPT FLUSH ASYNC")).await;
+    expect(
+        &mut b,
+        "+OK\r\n*2\r\n:1\r\n:0\r\n:2\r\n$3\r\ndue\r\n:1\r\n+OK\r\n*1\r\n:1\r\n+OK\r\n",
+    )
+    .await;
+    send(
+        &mut a,
+        &format!("SCRIPT EXISTS {SCHEDULER_SHA}\nEVALSHA {SCHEDULER_SHA} 1 schedule 10"),
+    )
+    .await;
+    expect(&mut a, &format!("*1\r\n:0\r\n{NOSCRIPT}")).await;
+    load_scheduler(&mut a).await;
+    send(&mut a, &format!("ZADD schedule 10 last\nEVALSHA {SCHEDULER_SHA} 1 schedule 10\nTYPE schedule\nSCRIPT FLUSH SYNC")).await;
+    expect(&mut a, ":1\r\n$4\r\nlast\r\n+none\r\n+OK\r\n").await;
+    // A separate Store represents another server with its own cache.
+    load_scheduler(&mut a).await;
+    let mut other = connect(&Store::default());
+    send(&mut other, &format!("SCRIPT EXISTS {SCHEDULER_SHA}")).await;
+    expect(&mut other, "*1\r\n:0\r\n").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduler_pollers_race_without_consuming_future_jobs() {
+    let store = Store::default();
+    let mut producer = connect(&store);
+    load_scheduler(&mut producer).await;
+    let mut a = connect(&store);
+    let mut b = connect(&store);
+    for _ in 0..20 {
+        send(&mut producer, "ZADD schedule 10 due 11 future").await;
+        expect(&mut producer, ":2\r\n").await;
+        let command = format!("EVALSHA {SCHEDULER_SHA} 1 schedule 10");
+        let poll = |mut c: DuplexStream, command: String| async move {
+            send(&mut c, &command).await;
+            c.shutdown().await.unwrap();
+            let mut reply = String::new();
+            timeout(Duration::from_secs(2), c.read_to_string(&mut reply))
+                .await
+                .unwrap()
+                .unwrap();
+            reply
+        };
+        let (x, y) = tokio::join!(poll(a, command.clone()), poll(b, command));
+        let mut replies = [x, y];
+        replies.sort();
+        assert_eq!(replies, ["$-1\r\n", "$3\r\ndue\r\n"]);
+        send(&mut producer, "ZRANGE schedule 0 -1\nDEL schedule").await;
+        expect(&mut producer, "*1\r\n$6\r\nfuture\r\n:1\r\n").await;
+        a = connect(&store);
+        b = connect(&store);
+    }
+}
+
+#[tokio::test]
+async fn scheduler_errors_expiry_and_resp3_null() {
+    let mut c = connect(&Store::default());
+    send(&mut c, "SCRIPT LOAD return\nSCRIPT EXISTS\nEVALSHA\nEVALSHA unknown -1\nEVALSHA unknown 2 key\nEVALSHA unknown nope").await;
+    expect(&mut c, "-ERR unsupported script: only Sidekiq LUA_ZPOPBYSCORE is supported\r\n-ERR unsupported SCRIPT subcommand or wrong number of arguments\r\n-ERR wrong number of arguments for 'evalsha' command\r\n-ERR Number of keys can't be negative\r\n-ERR Number of keys can't be greater than number of args\r\n-ERR value is not an integer or out of range\r\n").await;
+    load_scheduler(&mut c).await;
+    send(&mut c, &format!("EVALSHA {SCHEDULER_SHA} 0\nZADD schedule 1 due\nEVALSHA {SCHEDULER_SHA} 1 schedule nan\nZCARD schedule\nSET wrong x\nEVALSHA {SCHEDULER_SHA} 1 wrong 10\nPEXPIRE schedule 1")).await;
+    expect(&mut c, "-ERR Sidekiq scheduler script requires one key and one score argument\r\n:1\r\n-ERR min or max is not a float\r\n:1\r\n+OK\r\n-WRONGTYPE Operation against a key holding the wrong kind of value\r\n:1\r\n").await;
+    sleep(Duration::from_millis(15)).await;
+    send(
+        &mut c,
+        &format!("EVALSHA {SCHEDULER_SHA} 1 schedule 10\nEXISTS schedule\nHELLO 3\nPING"),
+    )
+    .await;
+    expect(&mut c, "$-1\r\n:0\r\n").await;
+    timeout(Duration::from_secs(2), async {
+        let mut hello = Vec::new();
+        while !hello.ends_with(b"+PONG\r\n") {
+            hello.push(c.read_u8().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    send(&mut c, &format!("EVALSHA {SCHEDULER_SHA} 1 schedule 10\nZADD schedule 1 due\nEVALSHA {} 1 schedule 1\nEVALSHA {SCHEDULER_SHA} 1 schedule 10", SCHEDULER_SHA.to_ascii_uppercase())).await;
+    expect(&mut c, "_\r\n:1\r\n$3\r\ndue\r\n_\r\n").await;
+}

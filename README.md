@@ -16,6 +16,22 @@ Data lives in memory and is lost on restart. There is no authentication.
 - Lists: LPUSH, RPUSH, LPOP and RPOP (single element), LLEN, LINDEX,
   LRANGE, LREM, BRPOP (multiple queues, fractional seconds, 0 waits indefinitely).
 - Sets: SADD, SREM, SCARD, SISMEMBER, SMEMBERS.
+- Sorted sets: ZADD (multiple pairs, NX or XX, CH), ZCARD, ZREM,
+  ZPOPMIN (optional count), ZRANGE (ranks or BYSCORE, REV, LIMIT with
+  BYSCORE, WITHSCORES), ZREMRANGEBYRANK, ZREMRANGEBYSCORE.
+  Score bounds accept infinities and exclusive `(` bounds. Equal scores
+  sort by member bytes. RESP3 scored replies contain member/score pairs.
+
+- Scripting: SCRIPT LOAD/EXISTS/FLUSH (SYNC or ASYNC), EVALSHA for the
+  exact [Sidekiq scheduler script](scripts/sidekiq_zpopbyscore.lua), with
+  one key and one score argument. Due-member selection and removal are atomic.
+  The script cache is shared across connections and databases; FLUSHDB
+  preserves it. Unknown hashes return NOSCRIPT so Sidekiq can reload.
+  Unsupported script sources are rejected; there is no general Lua runtime
+  or EVAL support. ASYNC flush currently completes synchronously.
+
+Sorted-set ranges and pops currently sort all members in memory (O(n log n)).
+ZADD INCR/GT/LT, BYLEX, ZINCRBY and ZSCAN are unsupported.
 
 Each database has its own lock. Expired keys are removed on access and
 by a one-second sweep. Blocked consumers check queues in argument order.
@@ -24,9 +40,15 @@ Competing consumers have no guaranteed wake order.
 ## Running and testing
 
 With kiqme running and Sidekiq's Ruby dependencies installed, run
-`ruby -I../sidekiq/lib examples/sidekiq_smoke.rb` to enqueue and fetch a job
-on a unique local queue. This exercises the immediate job path only.
-Worker startup, scheduled jobs, retries and transactions remain unsupported.
+`ruby -I../sidekiq/lib examples/sidekiq_smoke.rb` to enqueue and fetch an
+immediate job, schedule/promote/fetch jobs, and verify NOSCRIPT reload using
+Sidekiq's real enqueuer. A future job must stay scheduled. Run against a
+**disposable server**: the smoke test uses the global schedule set and
+flushes the script cache. It cleans up its own jobs and unique queue.
+Set `REDIS_URL` to override `redis://127.0.0.1:6380/0`.
+The script checks the supported Lua source and its SHA1 against Sidekiq.
+Full worker startup, retry/dead-job flows and transactions remain unverified
+or unsupported.
 
 The Tokio listener uses one task per connection. Defaults are 64 MiB
 per request and 65536 arguments. Override with `--bind`, `--max-frame`
