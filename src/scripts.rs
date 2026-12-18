@@ -7,9 +7,22 @@ pub(crate) const SOURCE: &[u8] = include_bytes!("../scripts/sidekiq_zpopbyscore.
 pub(crate) const SHA: &[u8] = b"000a4c2f82df69db1780053377a2c9b0741570e0";
 pub(crate) const NOSCRIPT: Reply = Error("NOSCRIPT No matching script. Please use EVAL.");
 
-// Only one script is supported, so its shared cache is a loaded bit.
+// Explicit source/SHA allowlist. Both variants use the same native atomic
+// scheduler operation, but SCRIPT LOAD/EXISTS must track each SHA separately.
+const SCRIPTS: [(&[u8], &[u8]); 2] = [
+    (SOURCE, SHA),
+    (
+        include_bytes!("../scripts/sidekiq_zpopbyscore_legacy.lua"),
+        b"f4a8a5467f9f4697a26fdfb839476b9ee52e897c",
+    ),
+];
+fn script_index(sha: &[u8]) -> Option<usize> {
+    SCRIPTS
+        .iter()
+        .position(|(_, digest)| sha.eq_ignore_ascii_case(digest))
+}
 #[derive(Default)]
-pub(crate) struct ScriptCache(Mutex<bool>);
+pub(crate) struct ScriptCache(Mutex<[bool; SCRIPTS.len()]>);
 impl ScriptCache {
     pub(crate) fn execute(&self, a: &[&[u8]]) -> Reply<'static> {
         let Some(subcommand) = a.first() else {
@@ -17,20 +30,24 @@ impl ScriptCache {
         };
         match subcommand.to_ascii_uppercase().as_slice() {
             b"LOAD" if a.len() == 2 => {
-                if a[1] != SOURCE {
+                let Some(index) = SCRIPTS.iter().position(|(source, _)| a[1] == *source) else {
                     return Error(
                         "ERR unsupported script: only Sidekiq LUA_ZPOPBYSCORE is supported",
                     );
-                }
-                *self.0.lock().unwrap() = true;
-                Bulk(SHA)
+                };
+                self.0.lock().unwrap()[index] = true;
+                Bulk(SCRIPTS[index].1)
             }
             b"EXISTS" if a.len() >= 2 => {
                 let loaded = *self.0.lock().unwrap();
                 Array(
                     a[1..]
                         .iter()
-                        .map(|sha| Integer(i64::from(loaded && sha.eq_ignore_ascii_case(SHA))))
+                        .map(|sha| {
+                            Integer(i64::from(
+                                script_index(sha).is_some_and(|index| loaded[index]),
+                            ))
+                        })
                         .collect(),
                 )
             }
@@ -40,13 +57,13 @@ impl ScriptCache {
                         && (a[1].eq_ignore_ascii_case(b"SYNC")
                             || a[1].eq_ignore_ascii_case(b"ASYNC"))) =>
             {
-                *self.0.lock().unwrap() = false;
+                *self.0.lock().unwrap() = [false; SCRIPTS.len()];
                 Simple("OK")
             }
             _ => Error("ERR unsupported SCRIPT subcommand or wrong number of arguments"),
         }
     }
     pub(crate) fn contains(&self, sha: &[u8]) -> bool {
-        sha.eq_ignore_ascii_case(SHA) && *self.0.lock().unwrap()
+        script_index(sha).is_some_and(|index| self.0.lock().unwrap()[index])
     }
 }

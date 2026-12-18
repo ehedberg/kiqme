@@ -36,7 +36,7 @@ cargo test --test resp -- --ignored
 cargo run
 ```
 
-The regular Rust suite now has 58 passing tests and one ignored TCP test.
+The regular Rust suite now has 60 passing tests and one ignored TCP test.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
@@ -126,7 +126,8 @@ cover ranges, errors, expiry, conditions and scored response shapes.
 **Scheduler scripting milestone implemented.** `scripts/sidekiq_zpopbyscore.lua`
 contains the exact Sidekiq Lua constant. SCRIPT LOAD compares source bytes,
 returns its precomputed SHA1 and marks the script loaded in a server-wide
-cache shared by cloned Stores. SCRIPT EXISTS and SCRIPT FLUSH (plain, SYNC
+cache shared by cloned Stores (now one independent loaded bit per known
+version, as described below). SCRIPT EXISTS and SCRIPT FLUSH (plain, SYNC
 or ASYNC) inspect/clear that cache. ASYNC currently clears synchronously.
 FLUSHDB leaves the cache intact. EVALSHA returns NOSCRIPT for missing hashes;
 Sidekiq reloads and retries. The Ruby smoke test checks source and digest
@@ -351,6 +352,33 @@ Full-suite validation command: from `../sidekiq`, run
 `RBENV_VERSION=4.0.7 REDIS_URL=redis://127.0.0.1:PORT/0 rbenv exec bundle exec rake test`
 against a fresh kiqme process. This milestone's full output is locally saved
 at `/tmp/kiqme-info-sidekiq-tests.out`; it is not a repository artifact.
+
+**Both historical scheduler scripts are explicitly supported.** Git history
+through sibling commit 9256a7d9 shows the Lua introduced in c42d941e
+(November 6, 2021), with one source change in 1aca434e (February 15, 2023):
+ZRANGEBYSCORE became ZRANGE BYSCORE. Both versions implement the same due-pop
+operation. Exact source fixtures and SHA1 digests are allowlisted:
+
+- `scripts/sidekiq_zpopbyscore.lua` (2023 onward):
+  `000a4c2f82df69db1780053377a2c9b0741570e0`.
+- `scripts/sidekiq_zpopbyscore_legacy.lua` (2021–2023):
+  `f4a8a5467f9f4697a26fdfb839476b9ee52e897c`.
+
+The cache tracks their loaded states independently; both resolve to the same
+native atomic operation. EXISTS remains case-insensitive for SHA arguments;
+FLUSH clears both, FLUSHDB clears neither, and a missing version returns
+NOSCRIPT even when the other version is loaded. Arbitrary scripts or
+whitespace-modified copies remain unsupported. No general Lua engine was added.
+
+Two added wire tests exercise each version under RESP2/3 and independent
+cache load/EXISTS/flush/reload across connections/databases, in both loading
+orders. The existing 20-round concurrency test now races one invocation of
+each version against a single due member. The Ruby smoke recomputes both
+fixture digests with Digest::SHA1, checks LOAD replies, evaluates both scripts,
+and checks that Sidekiq's NOSCRIPT recovery reloads only the current version.
+The full suite's previously recorded green result predates this small cache
+extension; the current Rust checks and extended Ruby smoke are validated
+separately.
 
 Next steps: choose the next goal from real deployment needs rather than test
 error counts. Persistence, broader Lua/transactions (WATCH), performance and
