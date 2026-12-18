@@ -55,7 +55,7 @@ pub(crate) fn valid_arity(cmd: &[u8], args: &[&[u8]]) -> Option<bool> {
         b"CLIENT" | b"SCRIPT" => false,
         b"DEL" | b"UNLINK" | b"EXISTS" | b"MGET" => n >= 2,
         b"EXPIRE" | b"PEXPIRE" => n >= 3,
-        b"SCAN" => n >= 2,
+        b"SCAN" | b"BITFIELD" | b"BITFIELD_RO" => n >= 2,
         b"SET" | b"SSCAN" | b"HSCAN" | b"ZSCAN" => n >= 3,
         b"MSET" => n >= 3,
         b"INCRBY" | b"SISMEMBER" | b"LINDEX" => n == 3,

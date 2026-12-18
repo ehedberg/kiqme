@@ -6,6 +6,8 @@ require "sidekiq/scheduled"
 require "sidekiq/api"
 require "sidekiq/paginator"
 require "sidekiq/launcher"
+require "sidekiq/metrics/tracking"
+require "sidekiq/metrics/query"
 require "securerandom"
 require "digest/sha1"
 
@@ -25,6 +27,9 @@ fixture = File.binread(File.join(__dir__, "../scripts/sidekiq_zpopbyscore.lua"))
 abort "Sidekiq scheduler script has changed" unless script == fixture
 sha = Digest::SHA1.hexdigest(script)
 scheduled_members = []
+metric_keys = []
+metric_fields = []
+histogram_keys = []
 launcher = nil
 worker_tid = "kiqme-smoke-thread"
 stale_identity = "#{queue}:stale"
@@ -165,9 +170,42 @@ begin
   end
   abort "Idle worker still enumerated" unless Sidekiq::WorkSet.new.to_a.empty? && Sidekiq::WorkSet.new.size == 0
   puts "Hashes verified: launcher heartbeat, process lookup, worker state and idle cleanup"
+
+  metrics_now = Time.now.utc
+  histogram = Sidekiq::Metrics::Histogram.new("#{queue}::Histogram")
+  [5, 25, 300000].each { |ms| histogram.record_time(ms) }
+  config.redis do |conn|
+    key = histogram.persist(conn, metrics_now)
+    histogram_keys << key
+    buckets = histogram.fetch(conn, metrics_now)
+    abort "Histogram buckets incorrect" unless buckets.size == 26 && buckets[0] == 1 && buckets[1] == 1 && buckets[24] == 1 && buckets.sum == 3
+    histogram.record_time(5)
+    histogram.persist(conn, metrics_now)
+    abort "Histogram did not accumulate" unless histogram.fetch(conn, metrics_now)[0] == 2
+    abort "Histogram missing expiry" unless conn.pttl(key) > 0
+  end
+  klass = "#{queue}::MetricsJob"
+  metric_fields = ["#{klass}|p", "#{klass}|f", "#{klass}|ms"]
+  nowshort = metrics_now.strftime("%y%m%d|%-H:%M")
+  metric_keys = ["j|#{nowshort}", "j|#{nowshort[0..-2]}"]
+  histogram_keys << "h|#{klass}-#{metrics_now.strftime("%-d-%-H:%-M")}"
+  tracker = Sidekiq::Metrics::ExecutionTracker.new(config)
+  2.times { tracker.track(queue, klass) {} }
+  begin
+    tracker.track(queue, klass) { raise "expected metrics smoke failure" }
+  rescue RuntimeError => ex
+    raise unless ex.message == "expected metrics smoke failure"
+  end
+  tracker.flush(metrics_now)
+  result = Sidekiq::Metrics::Query.new(now: metrics_now).for_job(klass).job_results.fetch(klass)
+  abort "Execution metrics incorrect" unless result.totals["p"] == 3 && result.totals["f"] == 1 && result.hist.values.flatten.sum == 2
+  puts "BITFIELD metrics verified: histogram buckets, accumulation, expiry and execution/query counts"
+
 ensure
   Sidekiq::Processor::WORK_STATE.delete(worker_tid)
   config.redis do |conn|
+    histogram_keys.each { |key| conn.call("DEL", key) }
+    metric_keys.each { |key| conn.call("HDEL", key, *metric_fields) }
     conn.srem("processes", stale_identity)
     if launcher
       conn.call("DEL", launcher.identity, "#{launcher.identity}:work", "#{launcher.identity}-signals")

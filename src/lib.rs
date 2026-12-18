@@ -1,3 +1,4 @@
+mod bitfield;
 mod hash;
 pub mod resp;
 mod scan;

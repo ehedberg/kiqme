@@ -237,6 +237,21 @@ impl Store {
             map.clear();
             return OK;
         }
+        let bitfield = if matches!(cmd, b"BITFIELD" | b"BITFIELD_RO") {
+            if a.is_empty() {
+                return Error(if cmd == b"BITFIELD" {
+                    "ERR wrong number of arguments for 'bitfield' command"
+                } else {
+                    "ERR wrong number of arguments for 'bitfield_ro' command"
+                });
+            }
+            match crate::bitfield::Bitfield::parse(&a[1..], cmd == b"BITFIELD_RO") {
+                Ok(ops) => Some(ops),
+                Err(error) => return error,
+            }
+        } else {
+            None
+        };
         let hash = crate::hash::arity(cmd, a.len() + 1);
         if let Some(error) = crate::hash::input_error(cmd, a) {
             return error;
@@ -317,6 +332,18 @@ impl Store {
             }
         } else {
             expire(k);
+        }
+        if let Some(bitfield) = bitfield {
+            let mut empty = Entry::new(Value::String(vec![]));
+            let entry = map.get_mut(k).unwrap_or(&mut empty);
+            let Value::String(data) = &mut entry.value else {
+                return WRONG;
+            };
+            let reply = bitfield.execute(data);
+            if bitfield.writes() && !matches!(reply, Error(_)) && !map.contains_key(k) {
+                map.insert(k.to_vec(), empty);
+            }
+            return reply;
         }
         if let Some(cursor) = scan {
             let Some(entry) = map.get(k) else {

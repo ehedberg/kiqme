@@ -10,9 +10,11 @@ NOSCRIPT reload/retry, while leaving a future job scheduled. Full worker
 boot and full retry/dead-job flows remain unverified or unsupported.
 The smoke test also verifies transactional pagination, scheduled-job removal,
 dead-job trimming and queue clearing through Sidekiq's API.
-Eric reported 782 runs, 5508 assertions, 0 failures, 25 errors and 2 skips
-after SCAN/HSCAN/ZSCAN (original baseline: 30 failures / 258 errors). The full
-Sidekiq suite has not been rerun for the ZINCRBY milestone. The smoke test now
+Eric reported 782 runs, 5513 assertions, 0 failures, 23 errors and 2 skips
+after ZINCRBY (original baseline: 30 failures / 258 errors). The full
+Sidekiq suite has not been rerun for the BITFIELD milestone. The user-provided
+`../sidekiq/t.out` confirms the post-ZINCRBY total of 23 errors: 13 in metrics
+(BITFIELD/BITFIELD_RO paths) and 10 at INFO (CLI/Web/config). The smoke test now
 also publishes real launcher heartbeats, looks up the process, decodes worker
 state and verifies idle cleanup, without starting worker or poller threads.
 It now also exercises ProcessSet and WorkSet enumeration, worker lookup/counts
@@ -37,7 +39,7 @@ cargo test --test resp -- --ignored
 cargo run
 ```
 
-The regular suite now has 48 passing tests and one ignored TCP test.
+The regular suite now has 54 passing tests and one ignored TCP test.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
@@ -283,7 +285,36 @@ one job later and then due, reloads it to verify score/JID/arguments and lack
 of duplicates, then promotes and fetches it through Sidekiq. A separate manual
 job retains add_to_queue transaction coverage. All prior smoke checks pass.
 
-Next steps: group the remaining Sidekiq errors; metrics BITFIELD/BITFIELD_RO
-or INFO/full worker boot are likely candidates.
+**BITFIELD metrics milestone implemented.** BITFIELD supports GET, SET,
+INCRBY and sticky OVERFLOW WRAP/SAT/FAIL. BITFIELD_RO accepts GET and overflow
+directives, rejects writes, and never creates a missing key. Types are signed
+i1–i64 / unsigned u1–u63. Offsets are absolute bits or `#` indices multiplied
+by field width, with a fixed 512 MiB starting-offset limit. Fields are MSB-first
+and may cross byte boundaries. Storage uses ordinary string values, so GET/SET
+interoperate with bitfields. Reads past the end yield zero; writes zero-fill
+gaps and retain expiry. Overflow FAIL returns null and continues later ops;
+failed writes still grow/create a zero-filled string like Redis.
+
+Parsing validates all operations before mutation. Execution holds the normal
+database lock for the whole command. Signed arithmetic uses i128 to avoid Rust
+overflow; wrapping/saturation, including Redis's signed SET edge behavior,
+is covered by comparisons. Allocation capacity is reserved before executing;
+allocation failure returns OOM without partially applying operations.
+The module is independent of Tokio. Transaction arity validation recognizes
+both commands; malformed subcommands are execution-time errors.
+
+Six permanent wire tests cover byte order/cross-byte fields, signed 64-bit
+values, overflow modes, string interoperability, readonly behavior, malformed
+requests, expiry/DB isolation, RESP3 nulls, transactions and concurrent
+histogram increments. A local comparison matched 2,060 bitfield-related replies
+with Redis across RESP2/3 and checked resulting string bytes after every
+operation. The Ruby smoke verifies Histogram persist/fetch/accumulation/TTL
+and ExecutionTracker flush plus Query counts/histograms for success/failure.
+Sidekiq's focused `test/metrics_test.rb` passed on a disposable kiqme process:
+12 runs, 101 assertions, zero failures/errors/skips. All Rust checks, separate
+TCP test and expanded Ruby smoke passed; the full Sidekiq suite is unverified.
+
+Next milestone: INFO, then a full worker boot/job-execution smoke. The latest
+full-suite output's remaining non-metrics errors all originate at INFO.
 Check the actual worker startup path before prioritizing them. The current
 HELLO reports kiqme's own version. Redis version checks may need attention.
