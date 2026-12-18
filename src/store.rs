@@ -1,0 +1,364 @@
+use crate::resp::Reply::{self, *};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
+
+type Data = Vec<u8>;
+enum Value {
+    String(Data),
+    List(VecDeque<Data>),
+    Set(HashSet<Data>),
+}
+struct Entry {
+    value: Value,
+    expires: Option<Instant>,
+}
+impl Entry {
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            expires: None,
+        }
+    }
+    fn live(&self, now: Instant) -> bool {
+        self.expires.is_none_or(|t| t > now)
+    }
+}
+#[derive(Default)]
+struct Database {
+    keys: Mutex<HashMap<Data, Entry>>,
+    changed: Notify,
+}
+#[derive(Default, Clone)]
+pub struct Store(Arc<[Database; 16]>);
+const WRONG: Reply = Error("WRONGTYPE Operation against a key holding the wrong kind of value");
+const NUMBER: Reply = Error("ERR value is not an integer or out of range");
+const SYNTAX: Reply = Error("ERR syntax error");
+const OK: Reply = Simple("OK");
+fn number(b: &[u8]) -> Option<i64> {
+    let n = std::str::from_utf8(b).ok()?.parse::<i64>().ok()?;
+    (n.to_string().as_bytes() == b).then_some(n)
+}
+fn deadline(now: Instant, n: i64, ms: bool) -> Option<Instant> {
+    let n = n.try_into().ok()?;
+    now.checked_add(if ms {
+        Duration::from_millis(n)
+    } else {
+        Duration::from_secs(n)
+    })
+}
+fn index(i: i64, len: usize) -> i64 {
+    if i < 0 { len as i64 + i } else { i }
+}
+impl Store {
+    pub fn purge(&self) {
+        for db in self.0.iter() {
+            let now = Instant::now();
+            db.keys.lock().unwrap().retain(|_, v| v.live(now));
+        }
+    }
+
+    // Subscribe before checking the queues so a concurrent push cannot be lost.
+    pub(crate) async fn brpop(&self, db: usize, args: &[&[u8]]) -> Reply<'static> {
+        if args.len() < 2 {
+            return SYNTAX;
+        }
+        let (timeout, keys) = args.split_last().unwrap();
+        let Some(delay) = std::str::from_utf8(timeout)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .and_then(|n| Duration::try_from_secs_f64(n).ok())
+        else {
+            return Error("ERR invalid timeout");
+        };
+        let Some(end) = tokio::time::Instant::now().checked_add(delay) else {
+            return NUMBER;
+        };
+        loop {
+            let changed = self.0[db].changed.notified();
+            {
+                let db = &self.0[db];
+                let mut map = db.keys.lock().unwrap();
+                let now = Instant::now();
+                for &key in keys {
+                    match Self::locked(db, &mut map, now, b"RPOP", &[key]) {
+                        Null => (),
+                        Error(e) => return Error(e),
+                        job => return Array(vec![Owned(key.to_vec()), job]),
+                    }
+                }
+            }
+            if delay.is_zero() {
+                changed.await;
+            } else if tokio::time::timeout_at(end, changed).await.is_err() {
+                return NullArray;
+            }
+        }
+    }
+
+    pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
+        let db = &self.0[db];
+        let mut map = db.keys.lock().unwrap();
+        let now = Instant::now();
+        Self::locked(db, &mut map, now, cmd, a)
+    }
+
+    fn locked(
+        db: &Database,
+        map: &mut HashMap<Data, Entry>,
+        now: Instant,
+        cmd: &[u8],
+        a: &[&[u8]],
+    ) -> Reply<'static> {
+        if cmd == b"FLUSHDB" && a.is_empty() {
+            map.clear();
+            return OK;
+        }
+        let Some(&k) = a.first() else {
+            return SYNTAX;
+        };
+        let mut expire = |key: &[u8]| {
+            if map.get(key).is_some_and(|e| !e.live(now)) {
+                map.remove(key);
+            }
+        };
+        if matches!(cmd, b"DEL" | b"UNLINK" | b"EXISTS" | b"MGET") {
+            for key in a {
+                expire(key);
+            }
+        } else {
+            expire(k);
+        }
+        match (cmd, a.len()) {
+            (b"DEL" | b"UNLINK", _) => {
+                Integer(a.iter().filter(|&&key| map.remove(key).is_some()).count() as i64)
+            }
+            (b"EXISTS", _) => {
+                Integer(a.iter().filter(|&&key| map.contains_key(key)).count() as i64)
+            }
+            (b"TYPE", 1) => Simple(match map.get(k).map(|e| &e.value) {
+                None => "none",
+                Some(Value::String(_)) => "string",
+                Some(Value::List(_)) => "list",
+                Some(Value::Set(_)) => "set",
+            }),
+            (b"TTL" | b"PTTL", 1) => match map.get(k) {
+                None => Integer(-2),
+                Some(e) => Integer(e.expires.map_or(-1, |t| {
+                    let ms = t.duration_since(now).as_millis();
+                    let n = if cmd == b"TTL" { (ms + 500) / 1000 } else { ms };
+                    n.min(i64::MAX as u128) as i64
+                })),
+            },
+            (b"PERSIST", 1) => {
+                Integer(map.get_mut(k).and_then(|e| e.expires.take()).is_some() as i64)
+            }
+            (b"EXPIRE" | b"PEXPIRE", 2 | 3) => {
+                let Some(n) = number(a[1]) else {
+                    return NUMBER;
+                };
+                let option = a.get(2).map(|s| s.to_ascii_uppercase());
+                let Some(e) = map.get_mut(k) else {
+                    return Integer(0);
+                };
+                match option.as_deref() {
+                    Some(b"NX") if e.expires.is_some() => return Integer(0),
+                    Some(b"XX") if e.expires.is_none() => return Integer(0),
+                    None | Some(b"NX" | b"XX") => (),
+                    _ => return SYNTAX,
+                }
+                if n <= 0 {
+                    map.remove(k);
+                } else {
+                    let Some(t) = deadline(now, n, cmd == b"PEXPIRE") else {
+                        return NUMBER;
+                    };
+                    e.expires = Some(t);
+                }
+                Integer(1)
+            }
+            (b"SET", 2..) => {
+                let mut opts = a[2..].iter();
+                let mut condition = None;
+                let mut expires = None;
+                while let Some(o) = opts.next() {
+                    match o.to_ascii_uppercase().as_slice() {
+                        b"NX" | b"XX" if condition.is_none() => {
+                            condition = Some(o.eq_ignore_ascii_case(b"XX"))
+                        }
+                        b"EX" | b"PX" if expires.is_none() => {
+                            let Some(t) = opts
+                                .next()
+                                .and_then(|v| number(v))
+                                .filter(|&n| n > 0)
+                                .and_then(|n| deadline(now, n, o.eq_ignore_ascii_case(b"PX")))
+                            else {
+                                return Error("ERR invalid expire time in set");
+                            };
+                            expires = Some(t);
+                        }
+                        _ => return SYNTAX,
+                    }
+                }
+                if condition.is_some_and(|exists| exists != map.contains_key(k)) {
+                    return Null;
+                }
+                map.insert(
+                    k.to_vec(),
+                    Entry {
+                        value: Value::String(a[1].to_vec()),
+                        expires,
+                    },
+                );
+                OK
+            }
+            (b"MSET", n) if n % 2 == 0 => {
+                for pair in a.as_chunks::<2>().0 {
+                    map.insert(
+                        pair[0].to_vec(),
+                        Entry::new(Value::String(pair[1].to_vec())),
+                    );
+                }
+                OK
+            }
+            (b"GET", 1) | (b"MGET", _) => {
+                let get = |key: &[u8]| match map.get(key).map(|e| &e.value) {
+                    Some(Value::String(v)) => Owned(v.clone()),
+                    Some(_) if cmd == b"GET" => WRONG,
+                    _ => Null,
+                };
+                if cmd == b"GET" {
+                    get(k)
+                } else {
+                    Array(a.iter().map(|key| get(key)).collect())
+                }
+            }
+            (b"INCR", 1) | (b"INCRBY", 2) => {
+                let Some(delta) = a.get(1).map_or(Some(1), |v| number(v)) else {
+                    return NUMBER;
+                };
+                let e = map
+                    .entry(k.to_vec())
+                    .or_insert_with(|| Entry::new(Value::String(vec![b'0'])));
+                let Value::String(v) = &mut e.value else {
+                    return WRONG;
+                };
+                let Some(n) = number(v).and_then(|i| i.checked_add(delta)) else {
+                    return NUMBER;
+                };
+                *v = n.to_string().into_bytes();
+                Integer(n)
+            }
+            (b"SADD", 2..) => {
+                let e = map
+                    .entry(k.to_vec())
+                    .or_insert_with(|| Entry::new(Value::Set(HashSet::new())));
+                let Value::Set(s) = &mut e.value else {
+                    return WRONG;
+                };
+                let old = s.len();
+                s.extend(a[1..].iter().map(|x| x.to_vec()));
+                Integer((s.len() - old) as i64)
+            }
+            (b"SMEMBERS" | b"SCARD", 1) | (b"SISMEMBER", 2) | (b"SREM", 2..) => {
+                let Some(e) = map.get_mut(k) else {
+                    return if cmd == b"SMEMBERS" {
+                        Set(vec![])
+                    } else {
+                        Integer(0)
+                    };
+                };
+                let Value::Set(s) = &mut e.value else {
+                    return WRONG;
+                };
+                match cmd {
+                    b"SCARD" => Integer(s.len() as i64),
+                    b"SMEMBERS" => Set(s.iter().cloned().map(Owned).collect()),
+                    b"SISMEMBER" => Integer(s.contains(a[1]) as i64),
+                    _ => {
+                        let count = a[1..].iter().filter(|&&v| s.remove(v)).count();
+                        if s.is_empty() {
+                            map.remove(k);
+                        }
+                        Integer(count as i64)
+                    }
+                }
+            }
+            (b"LPUSH" | b"RPUSH", 2..) => {
+                let e = map
+                    .entry(k.to_vec())
+                    .or_insert_with(|| Entry::new(Value::List(VecDeque::new())));
+                let Value::List(q) = &mut e.value else {
+                    return WRONG;
+                };
+                for v in &a[1..] {
+                    if cmd == b"LPUSH" {
+                        q.push_front(v.to_vec());
+                    } else {
+                        q.push_back(v.to_vec());
+                    }
+                }
+                db.changed.notify_waiters();
+                Integer(q.len() as i64)
+            }
+            (b"LLEN" | b"LPOP" | b"RPOP", 1) | (b"LINDEX", 2) | (b"LRANGE" | b"LREM", 3) => {
+                let mut empty = Entry::new(Value::List(VecDeque::new()));
+                let e = map.get_mut(k).unwrap_or(&mut empty);
+                let Value::List(q) = &mut e.value else {
+                    return WRONG;
+                };
+                let len = q.len();
+                let Some(n) = a.get(1).map_or(Some(0), |v| number(v)) else {
+                    return NUMBER;
+                };
+                let result = match cmd {
+                    b"LLEN" => Integer(len as i64),
+                    b"LINDEX" => q.get(index(n, len) as usize).cloned().map_or(Null, Owned),
+                    b"LRANGE" => {
+                        let Some(end) = number(a[2]) else {
+                            return NUMBER;
+                        };
+                        let start = index(n, len).max(0) as usize;
+                        let stop = index(end, len).saturating_add(1).clamp(0, len as i64) as usize;
+                        Array(
+                            q.iter()
+                                .skip(start)
+                                .take(stop.saturating_sub(start))
+                                .cloned()
+                                .map(Owned)
+                                .collect(),
+                        )
+                    }
+                    b"LREM" => {
+                        let mut left = if n == 0 { u64::MAX } else { n.unsigned_abs() };
+                        if n < 0 {
+                            q.make_contiguous().reverse();
+                        }
+                        q.retain(|v| {
+                            if left > 0 && v == a[2] {
+                                left -= 1;
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        if n < 0 {
+                            q.make_contiguous().reverse();
+                        }
+                        Integer((len - q.len()) as i64)
+                    }
+                    b"LPOP" => q.pop_front().map_or(Null, Owned),
+                    _ => q.pop_back().map_or(Null, Owned),
+                };
+                if q.is_empty() {
+                    map.remove(k);
+                }
+                result
+            }
+            _ => Error("ERR unknown command or wrong number of arguments"),
+        }
+    }
+}
