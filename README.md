@@ -51,10 +51,13 @@ Data lives in memory and is lost on restart. There is no authentication.
   bounds. Equal scores
   sort by member bytes. RESP3 scored replies contain member/score pairs.
 - Scripting: SCRIPT LOAD/EXISTS/FLUSH (SYNC or ASYNC), EVALSHA for the
-  exact [Sidekiq scheduler script](scripts/sidekiq_zpopbyscore.lua), with
-  one key and one score argument. Due-member selection and removal are atomic.
+  two exact Sidekiq scheduler scripts: the [current ZRANGE BYSCORE version](scripts/sidekiq_zpopbyscore.lua)
+  and the [original ZRANGEBYSCORE version](scripts/sidekiq_zpopbyscore_legacy.lua),
+  each with one key and one score argument. Due-member selection and removal are atomic.
   The script cache is shared across connections and databases; FLUSHDB
-  preserves it. Unknown hashes return NOSCRIPT so Sidekiq can reload.
+  preserves it. Each version has its own loaded SHA; loading either does
+  not load the other, and SCRIPT FLUSH clears both. Unknown hashes return
+  NOSCRIPT so Sidekiq can reload.
   Unsupported script sources are rejected; there is no general Lua runtime
   or EVAL support. ASYNC flush currently completes synchronously.
 

@@ -150,13 +150,18 @@ const SCHEDULER_SCRIPT: &[u8] = include_bytes!("../scripts/sidekiq_zpopbyscore.l
 const SCHEDULER_SHA: &str = "000a4c2f82df69db1780053377a2c9b0741570e0";
 const NOSCRIPT: &str = "-NOSCRIPT No matching script. Please use EVAL.\r\n";
 
+const LEGACY_SCRIPT: &[u8] = include_bytes!("../scripts/sidekiq_zpopbyscore_legacy.lua");
+const LEGACY_SHA: &str = "f4a8a5467f9f4697a26fdfb839476b9ee52e897c";
 async fn load_scheduler(c: &mut DuplexStream) {
+    load_script(c, SCHEDULER_SCRIPT, SCHEDULER_SHA).await;
+}
+async fn load_script(c: &mut DuplexStream, source: &[u8], sha: &str) {
     let mut wire = b"*3\r\n$6\r\nSCRIPT\r\n$4\r\nLOAD\r\n".to_vec();
-    wire.extend_from_slice(format!("${}\r\n", SCHEDULER_SCRIPT.len()).as_bytes());
-    wire.extend_from_slice(SCHEDULER_SCRIPT);
+    wire.extend_from_slice(format!("${}\r\n", source.len()).as_bytes());
+    wire.extend_from_slice(source);
     wire.extend_from_slice(b"\r\n");
     c.write_all(&wire).await.unwrap();
-    expect(c, &format!("$40\r\n{SCHEDULER_SHA}\r\n")).await;
+    expect(c, &format!("$40\r\n{sha}\r\n")).await;
 }
 
 #[tokio::test]
@@ -195,6 +200,7 @@ async fn scheduler_pollers_race_without_consuming_future_jobs() {
     let store = Store::default();
     let mut producer = connect(&store);
     load_scheduler(&mut producer).await;
+    load_script(&mut producer, LEGACY_SCRIPT, LEGACY_SHA).await;
     let mut a = connect(&store);
     let mut b = connect(&store);
     for _ in 0..20 {
@@ -211,7 +217,8 @@ async fn scheduler_pollers_race_without_consuming_future_jobs() {
                 .unwrap();
             reply
         };
-        let (x, y) = tokio::join!(poll(a, command.clone()), poll(b, command));
+        let legacy = format!("EVALSHA {LEGACY_SHA} 1 schedule 10");
+        let (x, y) = tokio::join!(poll(a, command), poll(b, legacy));
         let mut replies = [x, y];
         replies.sort();
         assert_eq!(replies, ["$-1\r\n", "$3\r\ndue\r\n"]);
@@ -247,4 +254,101 @@ async fn scheduler_errors_expiry_and_resp3_null() {
     .unwrap();
     send(&mut c, &format!("EVALSHA {SCHEDULER_SHA} 1 schedule 10\nZADD schedule 1 due\nEVALSHA {} 1 schedule 1\nEVALSHA {SCHEDULER_SHA} 1 schedule 10", SCHEDULER_SHA.to_ascii_uppercase())).await;
     expect(&mut c, "_\r\n:1\r\n$3\r\ndue\r\n_\r\n").await;
+}
+
+#[tokio::test]
+async fn scheduler_versions_have_independent_shared_cache_entries() {
+    for ((first, first_sha), (second, second_sha)) in [
+        (
+            (SCHEDULER_SCRIPT, SCHEDULER_SHA),
+            (LEGACY_SCRIPT, LEGACY_SHA),
+        ),
+        (
+            (LEGACY_SCRIPT, LEGACY_SHA),
+            (SCHEDULER_SCRIPT, SCHEDULER_SHA),
+        ),
+    ] {
+        let store = Store::default();
+        let mut loader = connect(&store);
+        let mut evaluator = connect(&store);
+        send(&mut evaluator, "SELECT 5").await;
+        expect(&mut evaluator, "+OK\r\n").await;
+        load_script(&mut loader, first, first_sha).await;
+        send(
+            &mut evaluator,
+            &format!(
+                "SCRIPT EXISTS {first_sha} {second_sha} unknown\nEVALSHA {second_sha} 1 schedule 10"
+            ),
+        )
+        .await;
+        expect(
+            &mut evaluator,
+            &format!("*3\r\n:1\r\n:0\r\n:0\r\n{NOSCRIPT}"),
+        )
+        .await;
+        load_script(&mut loader, second, second_sha).await;
+        send(
+            &mut evaluator,
+            &format!(
+                "FLUSHDB\nSCRIPT EXISTS {} {}",
+                first_sha.to_ascii_uppercase(),
+                second_sha.to_ascii_uppercase()
+            ),
+        )
+        .await;
+        expect(&mut evaluator, "+OK\r\n*2\r\n:1\r\n:1\r\n").await;
+        for flush in ["SCRIPT FLUSH", "SCRIPT FLUSH SYNC", "SCRIPT FLUSH ASYNC"] {
+            send(&mut evaluator, flush).await;
+            expect(&mut evaluator, "+OK\r\n").await;
+            send(&mut loader,&format!("SCRIPT EXISTS {first_sha} {second_sha}\nEVALSHA {first_sha} 1 schedule 10\nEVALSHA {second_sha} 1 schedule 10")).await;
+            expect(
+                &mut loader,
+                &format!("*2\r\n:0\r\n:0\r\n{NOSCRIPT}{NOSCRIPT}"),
+            )
+            .await;
+            load_script(&mut loader, second, second_sha).await;
+            send(
+                &mut evaluator,
+                &format!("SCRIPT EXISTS {first_sha} {second_sha}"),
+            )
+            .await;
+            expect(&mut evaluator, "*2\r\n:0\r\n:1\r\n").await;
+            load_script(&mut loader, first, first_sha).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_scheduler_versions_pop_due_members_in_resp2_and_resp3() {
+    for (source, sha) in [
+        (SCHEDULER_SCRIPT, SCHEDULER_SHA),
+        (LEGACY_SCRIPT, LEGACY_SHA),
+    ] {
+        for resp3 in [false, true] {
+            let mut c = connect(&Store::default());
+            load_script(&mut c, source, sha).await;
+            if resp3 {
+                send(&mut c, "HELLO 3\nPING").await;
+                timeout(Duration::from_secs(2), async {
+                    let mut bytes = vec![];
+                    while !bytes.ends_with(b"+PONG\r\n") {
+                        bytes.push(c.read_u8().await.unwrap());
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            send(&mut c,&format!("ZADD schedule 10 b 10 a 11 future\nEVALSHA {sha} 1 schedule 10\nEVALSHA {sha} 1 schedule 10\nEVALSHA {sha} 1 schedule 10\nZRANGE schedule 0 -1\nEVALSHA {sha} 1 schedule 11\nTYPE schedule")).await;
+            expect(
+                &mut c,
+                &format!(
+                    ":3\r\n$1\r\na\r\n$1\r\nb\r\n{}*1\r\n$6\r\nfuture\r\n$6\r\nfuture\r\n+none\r\n",
+                    if resp3 { "_\r\n" } else { "$-1\r\n" }
+                ),
+            )
+            .await;
+            send(&mut c,&format!("ZADD schedule 1 due\nEVALSHA {sha} 1 schedule nan\nZCARD schedule\nSET wrong text\nEVALSHA {sha} 1 wrong 10")).await;
+            expect(&mut c,":1\r\n-ERR min or max is not a float\r\n:1\r\n+OK\r\n-WRONGTYPE Operation against a key holding the wrong kind of value\r\n").await;
+        }
+    }
 }

@@ -26,6 +26,8 @@ script = Sidekiq::Scheduled::Enq::LUA_ZPOPBYSCORE
 fixture = File.binread(File.join(__dir__, "../scripts/sidekiq_zpopbyscore.lua"))
 abort "Sidekiq scheduler script has changed" unless script == fixture
 sha = Digest::SHA1.hexdigest(script)
+legacy_script = File.binread(File.join(__dir__, "../scripts/sidekiq_zpopbyscore_legacy.lua"))
+legacy_sha = Digest::SHA1.hexdigest(legacy_script)
 scheduled_members = []
 metric_keys = []
 metric_fields = []
@@ -56,6 +58,16 @@ schedule = lambda do |argument, due|
 end
 
 begin
+  config.redis do |conn|
+    [[script, sha], [legacy_script, legacy_sha]].each do |source, digest|
+      abort "Scheduler source/SHA1 mismatch" unless conn.call("SCRIPT", "LOAD", source) == digest
+      key = "#{queue}:scheduler-version"
+      conn.call("ZADD", key, 1, "due", 2, "future")
+      abort "Scheduler version did not pop due job" unless conn.call("EVALSHA", digest, 1, key, 1) == "due"
+      abort "Scheduler version consumed future job" unless conn.call("EVALSHA", digest, 1, key, 1).nil?
+      conn.call("DEL", key)
+    end
+  end
   jid = SmokeJob.set(queue: queue).perform_async("immediate")
   check_fetch.call(jid, "immediate")
 
@@ -66,7 +78,7 @@ begin
   config.redis do |conn|
     abort "Wrong scheduler SHA1 or missing cache entry" unless conn.call("SCRIPT", "EXISTS", sha) == [1]
     conn.call("SCRIPT", "FLUSH")
-    abort "Script cache did not flush" unless conn.call("SCRIPT", "EXISTS", sha) == [0]
+    abort "Script cache did not flush" unless conn.call("SCRIPT", "EXISTS", sha, legacy_sha) == [0, 0]
   end
 
   # Reuse the enqueuer, which still holds the old SHA. Its EVALSHA must receive
@@ -75,7 +87,7 @@ begin
   enqueuer.enqueue_jobs(["schedule"])
   check_fetch.call(jid, "recovered")
   config.redis do |conn|
-    abort "Script was not reloaded" unless conn.call("SCRIPT", "EXISTS", sha) == [1]
+    abort "Script reload affected wrong version" unless conn.call("SCRIPT", "EXISTS", sha, legacy_sha) == [1, 0]
     remaining = conn.call("ZRANGE", "schedule", 0, -1).map { |json| Sidekiq.load_json(json)["jid"] }
     abort "Future job was consumed" unless remaining.include?(future_jid)
     abort "Unexpected queued job" unless conn.call("LLEN", "queue:#{queue}") == 0
@@ -215,7 +227,7 @@ ensure
       conn.call("ZREM", "schedule", *scheduled_members)
       conn.call("ZREM", "dead", *scheduled_members)
     end
-    conn.call("DEL", "queue:#{queue}")
+    conn.call("DEL", "queue:#{queue}", "#{queue}:scheduler-version")
     conn.call("SREM", "queues", queue)
   end
 end
