@@ -82,7 +82,9 @@ begin
   abort "Transactional pagination failed" unless total >= 1 && items.any? { |member, score| Sidekiq.load_json(member)["jid"] == future_jid && score > Time.now.to_f }
 
   # Exercise Sidekiq's atomic range-read/removal path, then fetch that job.
-  entry = Sidekiq::ScheduledSet.new.find { |job| job.jid == future_jid }
+  matches = Sidekiq::ScheduledSet.new.scan(future_jid, 1).to_a
+  abort "Scheduled search failed" unless matches.size == 1 && matches.first.jid == future_jid && matches.first.score > Time.now.to_f
+  entry = Sidekiq::ScheduledSet.new.find_job(future_jid)
   abort "Future job missing from API" unless entry
   entry.add_to_queue
   check_fetch.call(future_jid, "future")
@@ -108,6 +110,10 @@ begin
   config.redis do |conn|
     abort "Process heartbeat missing expiry" unless conn.call("PTTL", launcher.identity) > 0
     state = conn.hgetall("#{launcher.identity}:work")
+    scanned = conn.hscan("#{launcher.identity}:work", count: 1).to_h
+    abort "Hash enumeration changed worker state" unless scanned == state
+    keys = conn.scan(match: "#{launcher.identity}*", type: "hash", count: 1).to_a.sort
+    abort "Key enumeration failed" unless keys == [launcher.identity, "#{launcher.identity}:work"].sort
     abort "Worker heartbeat missing" unless state.keys == [worker_tid]
     work = Sidekiq::Work.new(launcher.identity, worker_tid, Sidekiq.load_json(state.fetch(worker_tid)))
     abort "Worker payload changed" unless work.queue == queue && work.job.jid == job["jid"] && work.job.args == ["working"]
@@ -135,6 +141,7 @@ begin
   config.redis do |conn|
     abort "Stale process not pruned" unless conn.sismember("processes", stale_identity) == 0
   end
+  puts "SCAN/HSCAN/ZSCAN verified: key enumeration, worker hash pairs, scheduled search and JID lookup"
   puts "SSCAN verified: process/worker enumeration, worker lookup and stale-process cleanup"
 
   Sidekiq::Processor::WORK_STATE.delete(worker_tid)

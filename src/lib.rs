@@ -1,5 +1,6 @@
 mod hash;
 pub mod resp;
+mod scan;
 mod scripts;
 pub mod server;
 mod set;

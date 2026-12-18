@@ -16,7 +16,7 @@ Data lives in memory and is lost on restart. There is no authentication.
   and do not roll back writes. BRPOP inside EXEC never waits. WATCH/UNWATCH
   are unsupported.
 - Keys: TYPE, EXISTS, DEL, UNLINK (synchronous), EXPIRE and PEXPIRE
-  (NX or XX), TTL, PTTL, PERSIST.
+  (NX or XX), TTL, PTTL, PERSIST, SCAN (MATCH, COUNT, TYPE).
 - Strings: SET (NX or XX, EX or PX), GET, MSET, MGET, INCR, INCRBY.
 - Lists: LPUSH, RPUSH, LPOP and RPOP (single element), LLEN, LINDEX,
   LRANGE, LREM, BRPOP (multiple queues, fractional seconds, 0 waits indefinitely).
@@ -26,13 +26,15 @@ Data lives in memory and is lost on restart. There is no authentication.
   have a nonzero cursor. MATCH supports binary Redis globs (`*`, `?`,
   bracket classes/ranges, `^` negation and backslash escapes).
 - Hashes: HSET (multiple field/value pairs), HMSET, HSETNX, HGET, HMGET,
-  HGETALL, HDEL, HLEN, HEXISTS, HKEYS, HVALS and HINCRBY (signed 64-bit).
+  HGETALL, HDEL, HLEN, HEXISTS, HKEYS, HVALS, HINCRBY (signed 64-bit),
+  HSCAN (MATCH, COUNT).
   Fields and values are binary safe. HGETALL returns a flat RESP2 array or
   RESP3 map; HMGET preserves requested order and nulls for absent fields.
   Updates preserve key expiry; removing the last field removes the key.
 - Sorted sets: ZADD (multiple pairs, NX or XX, CH), ZCARD, ZREM,
   ZPOPMIN (optional count), ZRANGE (ranks or BYSCORE, REV, LIMIT with
-  BYSCORE, WITHSCORES), ZREMRANGEBYRANK, ZREMRANGEBYSCORE.
+  BYSCORE, WITHSCORES), ZREMRANGEBYRANK, ZREMRANGEBYSCORE,
+  ZSCAN (MATCH, COUNT).
   Score bounds accept infinities and exclusive `(` bounds. Equal scores
   sort by member bytes. RESP3 scored replies contain member/score pairs.
 - Scripting: SCRIPT LOAD/EXISTS/FLUSH (SYNC or ASYNC), EVALSHA for the
@@ -44,8 +46,13 @@ Data lives in memory and is lost on restart. There is no authentication.
   or EVAL support. ASYNC flush currently completes synchronously.
 
 Sorted-set ranges and pops currently sort all members in memory (O(n log n)).
-ZADD INCR/GT/LT, BYLEX, ZINCRBY, ZSCAN and HSCAN are unsupported.
-Set scans use stable hash buckets and keep no per-client cursor state.
+ZADD INCR/GT/LT, BYLEX and ZINCRBY are unsupported. HSCAN NOVALUES and
+ZSCAN NOSCORES are unsupported. HSCAN/ZSCAN return flat bulk-string pairs
+in both RESP2 and RESP3; ZSCAN MATCH filters members, not their scores.
+SCAN TYPE filters key types case-insensitively; unknown types match no keys.
+SCAN/HSCAN/ZSCAN currently rebuild a stable hash order per page (O(n log n)
+time and O(n) temporary metadata). SSCAN uses its persistent bucket index.
+All scans use stable hash order and keep no per-client cursor state.
 Pages and cursor values differ from Redis's internal table layout. Members
 present throughout a full scan are visited despite other additions/removals;
 scans are not snapshots. Set membership changes now cost O(log n).
@@ -73,7 +80,8 @@ then exercises transactional pagination, scheduled-job removal, dead-job
 trimming and queue cleanup. It also publishes real launcher heartbeats,
 looks up a process, decodes its worker-state hash, enumerates ProcessSet and
 WorkSet, finds active work, prunes a stale process and checks idle cleanup.
-It resets Sidekiq's process-cleanup throttle for repeatable cleanup checks.
+It resets Sidekiq's process-cleanup throttle for repeatable cleanup checks,
+and exercises key/hash enumeration and scheduled-job search/JID lookup.
 Worker/poller threads are not started. Full worker startup and full
 retry/dead-job flows remain unverified.
 
