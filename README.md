@@ -137,6 +137,39 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
+## Continuous integration
+
+[GitHub Actions](.github/workflows/ci.yml) runs on PRs, pushes to main, manual
+requests and daily at 06:17 UTC. The Rust job uses Rust 1.100.1 and runs fmt,
+Clippy, all tests and the separate TCP test. Integration jobs use Ruby 4.0.7
+and test both the known Sidekiq revision
+`9256a7d9b021845fd2c0d8541e350747a245c81c` and upstream `main`.
+The rolling job catches upstream changes even without a kiqme commit.
+
+Each integration job checks out kiqme and Sidekiq as siblings, installs the
+Sidekiq bundle, builds kiqme, then runs [ci/sidekiq.sh](ci/sidekiq.sh). It
+first checks Sidekiq's scheduler source against the two explicit Lua fixtures;
+an unknown source fails with its SHA1 and requires review. It then starts a
+fresh kiqme process, runs both Ruby smokes and `bundle exec rake test` from
+Sidekiq, and stops kiqme on success or failure. An occupied test port is an
+error. No Redis service or existing development server is used.
+
+To reproduce locally with Sidekiq's gems installed:
+
+```sh
+cargo build --locked
+# Use an unused port; the script overrides REDIS_URL for its disposable server.
+KIQME_CI_PORT=16380 bash ci/sidekiq.sh
+```
+
+The script uses the Ruby/Bundler on PATH and the sibling Sidekiq Gemfile.
+For rbenv, select the appropriate Ruby in your shell first. Console output
+contains concise test summaries; complete logs are in `target/ci-logs/`.
+Failed hosted runs upload that directory as a seven-day diagnostic artifact,
+including worker logs retained on failure. Upstream does not commit its
+Gemfile.lock; hosted jobs resolve and cache gems from its Gemfile.
+Action references are pinned to release commits with version comments.
+
 To count commands in a local Sidekiq test run captured with Redis MONITOR:
 
 ```sh
