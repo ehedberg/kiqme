@@ -1,16 +1,21 @@
 use crate::resp::Reply::{self, *};
 use std::{
-    collections::{HashMap, VecDeque},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    io,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant},
+    time::{Duration, SystemTime},
 };
 use tokio::sync::Notify;
 
-type Data = Vec<u8>;
-enum Value {
+pub(crate) type Data = Vec<u8>;
+#[derive(Clone)]
+pub(crate) enum Value {
     String(Data),
     Hash(crate::hash::Hash),
-    List(VecDeque<Data>),
+    List(crate::list::List),
     Set(crate::set::Set),
     SortedSet(crate::sorted_set::SortedSet),
 }
@@ -25,9 +30,10 @@ impl Value {
         }
     }
 }
-struct Entry {
-    value: Value,
-    expires: Option<Instant>,
+#[derive(Clone)]
+pub(crate) struct Entry {
+    pub(crate) value: Value,
+    pub(crate) expires: Option<SystemTime>,
 }
 impl Entry {
     fn new(value: Value) -> Self {
@@ -36,7 +42,7 @@ impl Entry {
             expires: None,
         }
     }
-    fn live(&self, now: Instant) -> bool {
+    fn live(&self, now: SystemTime) -> bool {
         self.expires.is_none_or(|t| t > now)
     }
 }
@@ -49,6 +55,8 @@ struct Database {
 pub struct Store(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
+    persistence: Option<crate::persistence::Persistence>,
+    failed: AtomicBool,
     info: Arc<crate::info::Info>,
     execution: RwLock<()>,
     databases: [Database; 16],
@@ -62,7 +70,7 @@ fn number(b: &[u8]) -> Option<i64> {
     let n = std::str::from_utf8(b).ok()?.parse::<i64>().ok()?;
     (n.to_string().as_bytes() == b).then_some(n)
 }
-fn deadline(now: Instant, n: i64, ms: bool) -> Option<Instant> {
+fn deadline(now: SystemTime, n: i64, ms: bool) -> Option<SystemTime> {
     let n = n.try_into().ok()?;
     now.checked_add(if ms {
         Duration::from_millis(n)
@@ -77,10 +85,97 @@ fn index(i: i64, len: usize) -> i64 {
 // reuse ordinary dispatch without reacquiring the gate for each queued command.
 pub(crate) struct Commands<'a> {
     store: &'a Store,
-    now: Instant,
+    now: SystemTime,
+    journal: RefCell<BTreeMap<(usize, Data), Option<Entry>>>,
 }
 impl Commands<'_> {
+    fn capture(&self, db: usize, cmd: &[u8], a: &[&[u8]]) {
+        if !self.store.is_persistent() || cmd == b"SCRIPT" {
+            return;
+        }
+        let read_only = matches!(
+            cmd,
+            b"INFO"
+                | b"SCAN"
+                | b"TYPE"
+                | b"TTL"
+                | b"PTTL"
+                | b"GET"
+                | b"MGET"
+                | b"EXISTS"
+                | b"LLEN"
+                | b"LINDEX"
+                | b"LRANGE"
+                | b"SMEMBERS"
+                | b"SCARD"
+                | b"SISMEMBER"
+                | b"ZCARD"
+                | b"ZRANGE"
+                | b"SSCAN"
+                | b"HSCAN"
+                | b"ZSCAN"
+                | b"HGET"
+                | b"HMGET"
+                | b"HGETALL"
+                | b"HLEN"
+                | b"HEXISTS"
+                | b"HKEYS"
+                | b"HVALS"
+                | b"BITFIELD_RO"
+        );
+        let dbs: Vec<_> = if cmd == b"INFO" {
+            (0..16).collect()
+        } else {
+            vec![db]
+        };
+        for db in dbs {
+            let map = self.store.0.databases[db].keys.lock().unwrap();
+            let keys: Vec<&[u8]> = match cmd {
+                b"INFO" | b"SCAN" | b"FLUSHDB" => map.keys().map(Vec::as_slice).collect(),
+                b"DEL" | b"UNLINK" | b"EXISTS" | b"MGET" => a.to_vec(),
+                b"MSET" => a.iter().step_by(2).copied().collect(),
+                b"EVALSHA" => a.get(2).copied().into_iter().collect(),
+                b"BRPOP" => a
+                    .get(..a.len().saturating_sub(1))
+                    .unwrap_or_default()
+                    .to_vec(),
+                _ => a.first().copied().into_iter().collect(),
+            };
+            let mut journal = self.journal.borrow_mut();
+            for key in keys {
+                if read_only && map.get(key).is_none_or(|entry| entry.live(self.now)) {
+                    continue;
+                }
+                journal
+                    .entry((db, key.to_vec()))
+                    .or_insert_with(|| map.get(key).cloned());
+            }
+        }
+    }
+    fn rollback(&self) {
+        for ((db, key), entry) in self.journal.borrow_mut().iter_mut() {
+            let mut map = self.store.0.databases[*db].keys.lock().unwrap();
+            if let Some(entry) = entry.take() {
+                map.insert(key.clone(), entry);
+            } else {
+                map.remove(key);
+            }
+        }
+    }
+    fn commit(&self) -> io::Result<()> {
+        let Some(disk) = &self.store.0.persistence else {
+            return Ok(());
+        };
+        let mut changes = vec![];
+        for ((db, key), before) in self.journal.borrow().iter() {
+            let map = self.store.0.databases[*db].keys.lock().unwrap();
+            crate::persistence::diff(*db, key, before.as_ref(), map.get(key), &mut changes)?;
+        }
+        disk.commit(&changes)
+    }
+
     pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
+        self.capture(db, cmd, a);
         self.store.execute(db, cmd, a, self.now)
     }
 }
@@ -89,7 +184,7 @@ impl Store {
         self.0.info.connect()
     }
 
-    fn info(&self, sections: &[&[u8]], now: Instant) -> Reply<'static> {
+    fn info(&self, sections: &[&[u8]], now: SystemTime) -> Reply<'static> {
         let mut payload = 0;
         let mut keyspace = String::new();
         for (i, db) in self.0.databases.iter().enumerate() {
@@ -108,7 +203,7 @@ impl Store {
                     };
                 if let Some(end) = entry.expires {
                     expires += 1;
-                    ttl += end.duration_since(now).as_millis();
+                    ttl += end.duration_since(now).unwrap_or_default().as_millis();
                 }
             }
             if !keys.is_empty() {
@@ -119,77 +214,125 @@ impl Store {
                 ));
             }
         }
-        self.0.info.reply(sections, payload, &keyspace)
+        self.0
+            .info
+            .reply(sections, payload, &keyspace, self.is_persistent())
+    }
+
+    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        let (persistence, databases) = crate::persistence::Persistence::open(path.as_ref())?;
+        let shared = Shared {
+            persistence: Some(persistence),
+            ..Default::default()
+        };
+        for (db, keys) in shared.databases.iter().zip(databases) {
+            *db.keys.lock().unwrap() = keys;
+        }
+        let store = Self(Arc::new(shared));
+        store.purge()?;
+        Ok(store)
+    }
+    pub fn is_persistent(&self) -> bool {
+        self.0.persistence.is_some()
     }
 
     pub(crate) fn with_commands<T>(
         &self,
         transaction: bool,
-        f: impl FnOnce(&Commands<'_>) -> T,
-    ) -> T {
-        if transaction {
-            let _gate = self.0.execution.write().unwrap();
-            f(&Commands {
+        f: impl FnOnce(&Commands<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let run = || {
+            if self.0.failed.load(Ordering::Relaxed) {
+                return Err(io::Error::other(
+                    "persistent store unavailable; restart required",
+                ));
+            }
+            let commands = Commands {
                 store: self,
-                now: Instant::now(),
-            })
+                now: SystemTime::now(),
+                journal: RefCell::new(BTreeMap::new()),
+            };
+            match f(&commands) {
+                Ok(value) => match commands.commit() {
+                    Ok(()) => Ok(value),
+                    Err(error) => {
+                        self.0.failed.store(true, Ordering::Relaxed);
+                        commands.rollback();
+                        for db in &self.0.databases {
+                            db.changed.notify_waiters();
+                        }
+                        Err(error)
+                    }
+                },
+                Err(error) => {
+                    commands.rollback();
+                    Err(error)
+                }
+            }
+        };
+        if transaction || self.is_persistent() {
+            let _gate = self.0.execution.write().unwrap();
+            run()
         } else {
             let _gate = self.0.execution.read().unwrap();
-            f(&Commands {
-                store: self,
-                now: Instant::now(),
-            })
+            run()
         }
     }
 
-    pub fn purge(&self) {
-        let _gate = self.0.execution.read().unwrap();
-        for db in self.0.databases.iter() {
-            let now = Instant::now();
-            db.keys.lock().unwrap().retain(|_, v| v.live(now));
-        }
+    pub fn purge(&self) -> io::Result<()> {
+        self.with_commands(false, |commands| {
+            commands.capture(0, b"INFO", &[]);
+            for db in self.0.databases.iter() {
+                db.keys
+                    .lock()
+                    .unwrap()
+                    .retain(|_, entry| entry.live(commands.now));
+            }
+            Ok(())
+        })
     }
 
     // Subscribe before checking the queues so a concurrent push cannot be lost.
-    pub(crate) async fn brpop(&self, db: usize, args: &[&[u8]]) -> Reply<'static> {
+    pub(crate) async fn brpop(&self, db: usize, args: &[&[u8]]) -> io::Result<Reply<'static>> {
         if args.len() < 2 {
-            return SYNTAX;
+            return Ok(SYNTAX);
         }
-        let (timeout, keys) = args.split_last().unwrap();
-        let Some(delay) = std::str::from_utf8(timeout)
+        let Some(delay) = std::str::from_utf8(args.last().unwrap())
             .ok()
             .and_then(|s| s.parse().ok())
             .and_then(|n| Duration::try_from_secs_f64(n).ok())
         else {
-            return Error("ERR invalid timeout");
+            return Ok(Error("ERR invalid timeout"));
         };
         let Some(end) = tokio::time::Instant::now().checked_add(delay) else {
-            return NUMBER;
+            return Ok(NUMBER);
         };
         loop {
             let changed = self.0.databases[db].changed.notified();
-            {
-                let _gate = self.0.execution.read().unwrap();
-                let db = &self.0.databases[db];
-                let mut map = db.keys.lock().unwrap();
-                let now = Instant::now();
-                for &key in keys {
-                    match Self::locked(db, &mut map, now, b"RPOP", &[key]) {
-                        Null => (),
-                        Error(e) => return Error(e),
-                        job => return Array(vec![Owned(key.to_vec()), job]),
-                    }
-                }
+            let reply = if self.is_persistent() {
+                let store = self.clone();
+                let args: Vec<_> = args.iter().map(|a| a.to_vec()).collect();
+                tokio::task::spawn_blocking(move || {
+                    let a: Vec<_> = args.iter().map(Vec::as_slice).collect();
+                    store.with_commands(false, |commands| Ok(commands.execute(db, b"BRPOP", &a)))
+                })
+                .await
+                .map_err(io::Error::other)??
+            } else {
+                self.with_commands(false, |commands| Ok(commands.execute(db, b"BRPOP", args)))?
+            };
+            if !matches!(reply, NullArray) {
+                return Ok(reply);
             }
             if delay.is_zero() {
                 changed.await;
             } else if tokio::time::timeout_at(end, changed).await.is_err() {
-                return NullArray;
+                return Ok(NullArray);
             }
         }
     }
 
-    fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]], now: Instant) -> Reply<'static> {
+    fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]], now: SystemTime) -> Reply<'static> {
         if cmd == b"INFO" {
             return self.info(a, now);
         }
@@ -270,7 +413,7 @@ impl Store {
     fn locked(
         db: &Database,
         map: &mut HashMap<Data, Entry>,
-        now: Instant,
+        now: SystemTime,
         cmd: &[u8],
         a: &[&[u8]],
     ) -> Reply<'static> {
@@ -472,7 +615,7 @@ impl Store {
             (b"TTL" | b"PTTL", 1) => match map.get(k) {
                 None => Integer(-2),
                 Some(e) => Integer(e.expires.map_or(-1, |t| {
-                    let ms = t.duration_since(now).as_millis();
+                    let ms = t.duration_since(now).unwrap_or_default().as_millis();
                     let n = if cmd == b"TTL" { (ms + 500) / 1000 } else { ms };
                     n.min(i64::MAX as u128) as i64
                 })),
@@ -617,7 +760,7 @@ impl Store {
             (b"LPUSH" | b"RPUSH", 2..) => {
                 let e = map
                     .entry(k.to_vec())
-                    .or_insert_with(|| Entry::new(Value::List(VecDeque::new())));
+                    .or_insert_with(|| Entry::new(Value::List(Default::default())));
                 let Value::List(q) = &mut e.value else {
                     return WRONG;
                 };
@@ -632,7 +775,7 @@ impl Store {
                 Integer(q.len() as i64)
             }
             (b"LLEN" | b"LPOP" | b"RPOP", 1) | (b"LINDEX", 2) | (b"LRANGE" | b"LREM", 3) => {
-                let mut empty = Entry::new(Value::List(VecDeque::new()));
+                let mut empty = Entry::new(Value::List(Default::default()));
                 let e = map.get_mut(k).unwrap_or(&mut empty);
                 let Value::List(q) = &mut e.value else {
                     return WRONG;
@@ -662,7 +805,7 @@ impl Store {
                     b"LREM" => {
                         let mut left = if n == 0 { u64::MAX } else { n.unsigned_abs() };
                         if n < 0 {
-                            q.make_contiguous().reverse();
+                            q.reverse();
                         }
                         q.retain(|v| {
                             if left > 0 && v == a[2] {
@@ -673,7 +816,7 @@ impl Store {
                             }
                         });
                         if n < 0 {
-                            q.make_contiguous().reverse();
+                            q.reverse();
                         }
                         Integer((len - q.len()) as i64)
                     }
@@ -687,5 +830,110 @@ impl Store {
             }
             _ => Error("ERR unknown command or wrong number of arguments"),
         }
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    #[test]
+    fn failed_commit_rolls_back_and_fails_closed_until_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.redb");
+        let store = Store::open(&path).unwrap();
+        store
+            .with_commands(false, |c| {
+                c.execute(0, b"SET", &[b"x", b"old"]);
+                Ok(())
+            })
+            .unwrap();
+        let info = store
+            .with_commands(false, |c| Ok(c.execute(0, b"INFO", &[b"persistence"])))
+            .unwrap();
+        assert!(
+            matches!(info,Owned(v) if std::str::from_utf8(&v).unwrap().contains("kiqme_persistence_enabled:1\r\nkiqme_storage_engine:redb\r\nkiqme_durability:immediate"))
+        );
+        store
+            .0
+            .persistence
+            .as_ref()
+            .unwrap()
+            .fail_commit
+            .store(true, Ordering::Relaxed);
+        let result = store.with_commands(true, |c| {
+            c.execute(0, b"SET", &[b"x", b"new"]);
+            c.execute(1, b"SADD", &[b"set", b"member"]);
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(
+            matches!(&store.0.databases[0].keys.lock().unwrap().get(b"x".as_slice()).unwrap().value,Value::String(v) if v==b"old")
+        );
+        assert!(store.0.databases[1].keys.lock().unwrap().is_empty());
+        assert!(
+            store
+                .with_commands(false, |c| Ok(c.execute(0, b"GET", &[b"x"])))
+                .is_err()
+        );
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        assert!(
+            matches!(reopened.with_commands(false,|c|Ok(c.execute(0,b"GET",&[b"x"]))).unwrap(),Owned(v) if v==b"old")
+        );
+        assert!(matches!(
+            reopened
+                .with_commands(false, |c| Ok(c.execute(1, b"EXISTS", &[b"set"])))
+                .unwrap(),
+            Integer(0)
+        ));
+    }
+    #[test]
+    fn failed_dispatch_does_not_commit_staged_mutations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.redb");
+        let store = Store::open(&path).unwrap();
+        let result: io::Result<()> = store.with_commands(true, |c| {
+            c.execute(0, b"SET", &[b"x", b"staged"]);
+            Err(io::Error::other("dispatch failed"))
+        });
+        assert!(result.is_err());
+        assert!(matches!(
+            store
+                .with_commands(false, |c| Ok(c.execute(0, b"GET", &[b"x"])))
+                .unwrap(),
+            Null
+        ));
+    }
+}
+
+#[cfg(test)]
+mod persistence_waiter_tests {
+    use super::*;
+    #[tokio::test]
+    async fn storage_failure_wakes_blocked_consumers_with_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("store.redb")).unwrap();
+        let worker = store.clone();
+        let wait = tokio::spawn(async move { worker.brpop(0, &[b"queue", b"0"]).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        store
+            .0
+            .persistence
+            .as_ref()
+            .unwrap()
+            .fail_commit
+            .store(true, Ordering::Relaxed);
+        assert!(
+            store
+                .with_commands(false, |c| Ok(c.execute(0, b"SET", &[b"x", b"value"])))
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
     }
 }

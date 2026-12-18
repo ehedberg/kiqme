@@ -1,0 +1,448 @@
+use kiqme::{server::serve, store::Store};
+use std::path::Path;
+use tokio::{
+    io::{self, AsyncReadExt, AsyncWriteExt, DuplexStream},
+    task::JoinHandle,
+    time::{Duration, sleep, timeout},
+};
+
+fn connect(store: &Store) -> (DuplexStream, JoinHandle<io::Result<()>>) {
+    let (c, s) = io::duplex(65536);
+    (
+        c,
+        tokio::spawn(serve(s, Default::default(), 1, store.clone())),
+    )
+}
+async fn send(c: &mut DuplexStream, commands: &str) {
+    let mut wire = vec![];
+    for command in commands.lines() {
+        let args: Vec<_> = command.split_whitespace().collect();
+        wire.extend_from_slice(format!("*{}\r\n", args.len()).as_bytes());
+        for arg in args {
+            wire.extend_from_slice(format!("${}\r\n{arg}\r\n", arg.len()).as_bytes());
+        }
+    }
+    c.write_all(&wire).await.unwrap();
+}
+async fn expect(c: &mut DuplexStream, expected: &[u8]) {
+    let mut bytes = vec![0; expected.len()];
+    timeout(Duration::from_secs(10), c.read_exact(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, expected);
+}
+async fn close(mut c: DuplexStream, task: JoinHandle<io::Result<()>>) {
+    c.shutdown().await.unwrap();
+    timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+async fn load_script(c: &mut DuplexStream) {
+    let source = include_bytes!("../scripts/sidekiq_zpopbyscore.lua");
+    let mut wire =
+        format!("*3\r\n$6\r\nSCRIPT\r\n$4\r\nLOAD\r\n${}\r\n", source.len()).into_bytes();
+    wire.extend_from_slice(source);
+    wire.extend_from_slice(b"\r\n");
+    c.write_all(&wire).await.unwrap();
+    expect(c, b"$40\r\n000a4c2f82df69db1780053377a2c9b0741570e0\r\n").await;
+}
+
+#[tokio::test]
+async fn restart_preserves_all_types_transactions_and_mutations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.redb");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c,"MULTI\nSET s bytes\nRPUSH q a b c\nHSET h a 1 b 2\nSADD set a b\nZADD z 1 a 2 b\nSELECT 3\nSET db other\nEXEC\nSELECT 0\nLPUSH q front\nRPOP q\nLREM q 1 b\nHDEL h b\nSREM set b\nZINCRBY z 3 a\nBITFIELD bits SET u16 #1 42\nSET gone x\nDEL gone").await;
+    expect(&mut c,b"+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*7\r\n+OK\r\n:3\r\n:2\r\n:2\r\n:2\r\n+OK\r\n+OK\r\n+OK\r\n:4\r\n$1\r\nc\r\n:1\r\n:1\r\n:1\r\n$1\r\n4\r\n*1\r\n:0\r\n+OK\r\n:1\r\n").await;
+    load_script(&mut c).await;
+    close(c, task).await;
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c,"GET s\nLRANGE q 0 -1\nHGETALL h\nSCARD set\nSISMEMBER set a\nZRANGE z 0 -1 WITHSCORES\nBITFIELD_RO bits GET u16 #1\nEXISTS gone\nSELECT 3\nGET db\nSELECT 0\nSCRIPT EXISTS 000a4c2f82df69db1780053377a2c9b0741570e0").await;
+    expect(&mut c,b"$5\r\nbytes\r\n*2\r\n$5\r\nfront\r\n$1\r\na\r\n*2\r\n$1\r\na\r\n$1\r\n1\r\n:1\r\n:1\r\n*4\r\n$1\r\nb\r\n$1\r\n2\r\n$1\r\na\r\n$1\r\n4\r\n*1\r\n:42\r\n:0\r\n+OK\r\n$5\r\nother\r\n+OK\r\n*1\r\n:0\r\n").await;
+    send(&mut c,"MULTI\nHSET s wrong type\nSET after yes\nEXEC\nMULTI\nSET discarded nope\nDISCARD\nFLUSHDB\nSELECT 3\nGET db").await;
+    expect(&mut c,b"+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n-WRONGTYPE Operation against a key holding the wrong kind of value\r\n+OK\r\n+OK\r\n+QUEUED\r\n+OK\r\n+OK\r\n+OK\r\n$5\r\nother\r\n").await;
+    close(c, task).await;
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(
+        &mut c,
+        "EXISTS s q h set z bits after discarded\nSELECT 3\nGET db",
+    )
+    .await;
+    expect(&mut c, b":0\r\n+OK\r\n$5\r\nother\r\n").await;
+    close(c, task).await;
+}
+
+#[tokio::test]
+async fn expiration_is_absolute_across_downtime_and_updates_do_not_refresh_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.redb");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c,"SET expired x PX 2000\nHSET h a 1\nPEXPIRE h 2000\nHSET h b 2\nSET kept x EX 60\nSET persistent x PX 2000\nPERSIST persistent").await;
+    expect(&mut c, b"+OK\r\n:1\r\n:1\r\n:1\r\n+OK\r\n+OK\r\n:1\r\n").await;
+    close(c, task).await;
+    drop(store);
+    sleep(Duration::from_millis(2100)).await;
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(
+        &mut c,
+        "EXISTS expired h\nGET kept\nTTL persistent\nHSET h new fresh\nHGETALL h",
+    )
+    .await;
+    expect(
+        &mut c,
+        b":0\r\n$1\r\nx\r\n:-1\r\n:1\r\n*2\r\n$3\r\nnew\r\n$5\r\nfresh\r\n",
+    )
+    .await;
+    close(c, task).await;
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c, "HGETALL h").await;
+    expect(&mut c, b"*2\r\n$3\r\nnew\r\n$5\r\nfresh\r\n").await;
+    close(c, task).await;
+}
+
+#[tokio::test]
+async fn brpop_and_scheduler_removals_are_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.redb");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    load_script(&mut c).await;
+    send(&mut c,"RPUSH q one two\nBRPOP q 0\nZADD schedule 1 due 100 future\nEVALSHA 000a4c2f82df69db1780053377a2c9b0741570e0 1 schedule 1").await;
+    expect(
+        &mut c,
+        b":2\r\n*2\r\n$1\r\nq\r\n$3\r\ntwo\r\n:2\r\n$3\r\ndue\r\n",
+    )
+    .await;
+    close(c, task).await;
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c,"LRANGE q 0 -1\nZRANGE schedule 0 -1\nEVALSHA 000a4c2f82df69db1780053377a2c9b0741570e0 1 schedule 100").await;
+    expect(&mut c,b"*1\r\n$3\r\none\r\n*1\r\n$6\r\nfuture\r\n-NOSCRIPT No matching script. Please use EVAL.\r\n").await;
+    close(c, task).await;
+}
+
+#[test]
+fn invalid_files_schema_versions_and_double_open_fail_without_resetting_data() {
+    use redb::TableDefinition;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.redb");
+    std::fs::write(&path, b"not a redb database").unwrap();
+    assert!(Store::open(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"not a redb database");
+    std::fs::remove_file(&path).unwrap();
+    let store = Store::open(&path).unwrap();
+    assert!(Store::open(&path).is_err());
+    drop(store);
+    let db = redb::Database::open(&path).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut schema = tx
+            .open_table(TableDefinition::<u8, u64>::new("kiqme_schema"))
+            .unwrap();
+        schema.insert(0, 999).unwrap();
+    }
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Store::open(&path).is_err());
+    let bad_record = dir.path().join("bad-record.redb");
+    drop(Store::open(&bad_record).unwrap());
+    let db = redb::Database::open(&bad_record).unwrap();
+    let tx = db.begin_write().unwrap();
+    {
+        let mut records = tx
+            .open_table(TableDefinition::<&[u8], &[u8]>::new("kiqme_records"))
+            .unwrap();
+        records
+            .insert(&b"\0\0\0\0\x01x\0"[..], &[1, 0][..])
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Store::open(&bad_record).is_err()); // String metadata without a value record.
+}
+
+// Re-executed in a separate process so Child::kill is a real SIGKILL on Unix,
+// never a clean Store drop. The child prints only a fixed readiness marker.
+#[test]
+fn persistence_child() {
+    let Ok(path) = std::env::var("KIQME_PERSISTENCE_CHILD") else {
+        return;
+    };
+    let mode = std::env::var("KIQME_PERSISTENCE_MODE").unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = Store::open(Path::new(&path)).unwrap();
+        let (mut c, _task) = connect(&store);
+        if mode == "queued" {
+            send(&mut c, "SET durable yes\nMULTI\nSET queued nope").await;
+            expect(&mut c, b"+OK\r\n+OK\r\n+QUEUED\r\n").await;
+        } else {
+            send(&mut c, "MULTI\nSET a 0\nSELECT 1\nSET b 0\nEXEC\nSELECT 0").await;
+            expect(
+                &mut c,
+                b"+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*3\r\n+OK\r\n+OK\r\n+OK\r\n+OK\r\n",
+            )
+            .await;
+        }
+        use std::io::Write;
+        println!("KIQME_DURABLE_READY");
+        std::io::stdout().flush().unwrap();
+        if mode == "racing" {
+            for n in 1..=u64::MAX {
+                send(
+                    &mut c,
+                    &format!("MULTI\nSET a {n}\nSELECT 1\nSET b {n}\nEXEC\nSELECT 0"),
+                )
+                .await;
+                expect(
+                    &mut c,
+                    b"+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*3\r\n+OK\r\n+OK\r\n+OK\r\n+OK\r\n",
+                )
+                .await;
+            }
+        }
+        loop {
+            sleep(Duration::from_secs(60)).await;
+        }
+    });
+}
+#[cfg(unix)]
+fn kill_child(path: &Path, mode: &str) {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+        sync::mpsc,
+    };
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut child = Child(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "persistence_child", "--nocapture"])
+            .env("KIQME_PERSISTENCE_CHILD", path)
+            .env("KIQME_PERSISTENCE_MODE", mode)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if line.unwrap().ends_with("KIQME_DURABLE_READY") {
+                let _ = tx.send(());
+                break;
+            }
+        }
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("child failed before durable acknowledgement");
+    if mode == "racing" {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    reader.join().unwrap();
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn sigkill_preserves_acknowledged_writes_and_discards_queued_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data.redb");
+    kill_child(&path, "queued");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c, "GET durable\nEXISTS queued").await;
+    expect(&mut c, b"$3\r\nyes\r\n:0\r\n").await;
+    close(c, task).await;
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn sigkill_during_exec_loop_never_recovers_a_partial_cross_database_transaction() {
+    for _ in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.redb");
+        kill_child(&path, "racing");
+        let store = Store::open(&path).unwrap();
+        let (mut c, task) = connect(&store);
+        send(&mut c, "GET a\nSELECT 1\nGET b").await;
+        async fn value(c: &mut DuplexStream) -> Vec<u8> {
+            let mut line = vec![];
+            while !line.ends_with(b"\r\n") {
+                line.push(c.read_u8().await.unwrap());
+            }
+            assert_eq!(line[0], b'$');
+            let n = std::str::from_utf8(&line[1..line.len() - 2])
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut value = vec![0; n + 2];
+            c.read_exact(&mut value).await.unwrap();
+            value.truncate(n);
+            value
+        }
+        let a = timeout(Duration::from_secs(10), value(&mut c))
+            .await
+            .unwrap();
+        expect(&mut c, b"+OK\r\n").await;
+        let b = timeout(Duration::from_secs(10), value(&mut c))
+            .await
+            .unwrap();
+        assert_eq!(a, b);
+        close(c, task).await;
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires loopback TCP sockets"]
+fn data_flag_recovers_after_sigkill_of_the_real_server() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::{SocketAddr, TcpStream},
+        process::{Command, Stdio},
+        sync::mpsc,
+    };
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    fn start(path: &Path) -> (Server, TcpStream) {
+        let mut server = Server(
+            Command::new(env!("CARGO_BIN_EXE_kiqme"))
+                .args(["--bind", "127.0.0.1:0", "--data"])
+                .arg(path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stderr = server.0.stderr.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                let line = line.unwrap();
+                if let Some(addr) = line.strip_prefix("kiqme listening on ") {
+                    tx.send(addr.parse::<SocketAddr>().unwrap()).unwrap();
+                    break;
+                }
+            }
+        });
+        let addr = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        let c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        (server, c)
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cli.redb");
+    let (mut server, mut client) = start(&path);
+    client
+        .write_all(b"*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$5\r\nvalue\r\n")
+        .unwrap();
+    let mut ok = [0; 5];
+    client.read_exact(&mut ok).unwrap();
+    assert_eq!(&ok, b"+OK\r\n");
+    server.0.kill().unwrap();
+    server.0.wait().unwrap();
+    drop(client);
+    drop(server);
+    let (_server, mut client) = start(&path);
+    client
+        .write_all(b"*2\r\n$3\r\nGET\r\n$3\r\nkey\r\n")
+        .unwrap();
+    let mut reply = [0; 11];
+    client.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"$5\r\nvalue\r\n");
+}
+
+#[tokio::test]
+async fn binary_keys_fields_members_and_duplicate_list_items_round_trip() {
+    async fn args(c: &mut DuplexStream, args: &[&[u8]]) {
+        let mut wire = format!("*{}\r\n", args.len()).into_bytes();
+        for arg in args {
+            wire.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+            wire.extend_from_slice(arg);
+            wire.extend_from_slice(b"\r\n");
+        }
+        c.write_all(&wire).await.unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("binary.redb");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    args(&mut c, &[b"SET", b"", b"\0\xff\r\n"]).await;
+    expect(&mut c, b"+OK\r\n").await;
+    args(&mut c, &[b"SET", b"empty", b""]).await;
+    expect(&mut c, b"+OK\r\n").await;
+    args(&mut c, &[b"HSET", b"\0", b"\0\xff", b"\r\n"]).await;
+    expect(&mut c, b":1\r\n").await;
+    args(&mut c, &[b"SADD", b"\0\0", b"", b"\0\xff"]).await;
+    expect(&mut c, b":2\r\n").await;
+    args(&mut c, &[b"ZADD", b"\xff", b"+inf", b"\0\xff"]).await;
+    expect(&mut c, b":1\r\n").await;
+    args(&mut c, &[b"RPUSH", b"q", b"same", b"same"]).await;
+    expect(&mut c, b":2\r\n").await;
+    close(c, task).await;
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    args(&mut c, &[b"GET", b""]).await;
+    expect(&mut c, b"$4\r\n\0\xff\r\n\r\n").await;
+    args(&mut c, &[b"GET", b"empty"]).await;
+    expect(&mut c, b"$0\r\n\r\n").await;
+    args(&mut c, &[b"HGET", b"\0", b"\0\xff"]).await;
+    expect(&mut c, b"$2\r\n\r\n\r\n").await;
+    args(&mut c, &[b"SISMEMBER", b"\0\0", b""]).await;
+    expect(&mut c, b":1\r\n").await;
+    args(&mut c, &[b"ZRANGE", b"\xff", b"0", b"-1", b"WITHSCORES"]).await;
+    expect(&mut c, b"*2\r\n$2\r\n\0\xff\r\n$3\r\ninf\r\n").await;
+    send(&mut c, "LRANGE q 0 -1\nLREM q -1 same\nLLEN q").await;
+    expect(&mut c, b"*2\r\n$4\r\nsame\r\n$4\r\nsame\r\n:1\r\n:1\r\n").await;
+    close(c, task).await;
+}
+
+#[tokio::test]
+async fn exec_runtime_errors_commit_successes_while_disconnect_discards_queued_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exec.redb");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(
+        &mut c,
+        "MULTI\nSET a text\nINCR a\nSET b yes\nEXEC\nMULTI\nSET b overwritten",
+    )
+    .await;
+    expect(&mut c,b"+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*3\r\n+OK\r\n-ERR value is not an integer or out of range\r\n+OK\r\n+OK\r\n+QUEUED\r\n").await;
+    close(c, task).await;
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c, "MGET a b").await;
+    expect(&mut c, b"*2\r\n$4\r\ntext\r\n$3\r\nyes\r\n").await;
+    close(c, task).await;
+}

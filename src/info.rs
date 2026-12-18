@@ -43,6 +43,7 @@ impl Info {
         sections: &[&[u8]],
         payload: usize,
         keyspace: &str,
+        persistent: bool,
     ) -> Reply<'static> {
         let peak = self
             .peak_payload
@@ -93,7 +94,12 @@ impl Info {
         );
         section(
             "Persistence",
-            "loading:0\r\naof_enabled:0\r\nkiqme_persistence_enabled:0\r\n".into(),
+            format!(
+                "loading:0\r\naof_enabled:0\r\nkiqme_persistence_enabled:{}\r\nkiqme_storage_engine:{}\r\nkiqme_durability:{}\r\n",
+                u8::from(persistent),
+                if persistent { "redb" } else { "memory" },
+                if persistent { "immediate" } else { "none" }
+            ),
         );
         section(
             "Stats",

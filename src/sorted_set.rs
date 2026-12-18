@@ -1,8 +1,8 @@
 use crate::resp::Reply::{self, *};
 use std::collections::HashMap;
 
-#[derive(Default)]
-pub(crate) struct SortedSet(HashMap<Vec<u8>, f64>);
+#[derive(Clone, Default)]
+pub(crate) struct SortedSet(pub(crate) HashMap<Vec<u8>, f64>);
 const SYNTAX: Reply = Error("ERR syntax error");
 const FLOAT: Reply = Error("ERR value is not a valid float");
 const INTEGER: Reply = Error("ERR value is not an integer or out of range");

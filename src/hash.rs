@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 // Field order is unspecified by Redis. A tree keeps replies deterministic and
 // preserves arbitrary binary field/value bytes without a separate sort.
-#[derive(Default)]
-pub(crate) struct Hash(BTreeMap<Vec<u8>, Vec<u8>>);
+#[derive(Clone, Default)]
+pub(crate) struct Hash(pub(crate) BTreeMap<Vec<u8>, Vec<u8>>);
 
 pub(crate) fn arity(cmd: &[u8], n: usize) -> Option<bool> {
     Some(match cmd {

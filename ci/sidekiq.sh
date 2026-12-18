@@ -19,7 +19,16 @@ port = Integer(ARGV.fetch(0))
 abort "Invalid KIQME_CI_PORT" unless (1..65535).cover?(port)
 TCPServer.open("127.0.0.1", port, &:close)
 RUBY
-./target/debug/kiqme --bind "127.0.0.1:$port" > "$logs/kiqme.log" 2>&1 &
+server_args=(--bind "127.0.0.1:$port")
+case "${KIQME_CI_STORAGE:-memory}" in
+  memory) ;;
+  persistent)
+    data_dir=$(mktemp -d "$logs/tmp/persistence.XXXXXX")
+    server_args+=(--data "$data_dir/store.redb")
+    ;;
+  *) echo "Invalid KIQME_CI_STORAGE" >&2; exit 1 ;;
+esac
+./target/debug/kiqme "${server_args[@]}" > "$logs/kiqme.log" 2>&1 &
 server_pid=$!
 cleanup() {
   kill "$server_pid" 2>/dev/null || true
