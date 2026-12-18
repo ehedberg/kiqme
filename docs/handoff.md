@@ -7,10 +7,16 @@ unmodified Sidekiq 8.1.9 client, Scheduled::Enq and BasicFetch over TCP.
 It verifies queue name, JID and arguments without running the Ruby job method.
 It also flushes the script cache between promotions and verifies Sidekiq's
 NOSCRIPT reload/retry, while leaving a future job scheduled. Full worker
-boot and retry/dead-job flows remain unverified or unsupported.
-Eric reported the sorted-set milestone reduced Sidekiq suite results from
-30 failures / 258 errors to 22 failures / 196 errors; the full suite has
-not been rerun for the scripting milestone.
+boot and full retry/dead-job flows remain unverified or unsupported.
+The smoke test also verifies transactional pagination, scheduled-job removal,
+dead-job trimming and queue clearing through Sidekiq's API.
+Eric reported 782 runs, 5090 assertions, 0 failures, 115 errors and 2 skips
+after hashes (original baseline: 30 failures / 258 errors). The full
+Sidekiq suite has not been rerun for the SSCAN milestone. The smoke test now
+also publishes real launcher heartbeats, looks up the process, decodes worker
+state and verifies idle cleanup, without starting worker or poller threads.
+It now also exercises ProcessSet and WorkSet enumeration, worker lookup/counts
+and stale-process cleanup through their real Sidekiq APIs.
 
 The [README](../README.md) lists the implemented command subset. The initial
 checkout was on main with no commits at this checkpoint. A fresh clone
@@ -31,7 +37,7 @@ cargo test --test resp -- --ignored
 cargo run
 ```
 
-The regular suite now has 16 passing tests and one ignored TCP test.
+The regular suite now has 38 passing tests and one ignored TCP test.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
@@ -40,11 +46,14 @@ redis-cli -p 6380 -3 PING
 ruby -I../sidekiq/lib examples/sidekiq_smoke.rb
 ```
 
-Expect PONG, three `Fetched` lines and a promotion/NOSCRIPT verification
-message. The script uses a unique queue, cleans up its own scheduled members,
-list and queue registration, and accepts a REDIS_URL override. Use a
+Expect PONG, four `Fetched` lines, a promotion/NOSCRIPT verification message
+and transaction/hash/SSCAN verification messages. The script uses a unique queue,
+cleans up its own jobs, queue and process/worker hashes and registration,
+and accepts a REDIS_URL override. Use a
 **disposable kiqme process**: it operates on the global schedule set and
-flushes the shared script cache. There is no authentication or persistence.
+flushes the shared script cache. It also invokes dead-set trimming and queue
+cleanup through Sidekiq's API, resetting the process-cleanup throttle for
+repeatable runs. There is no authentication or persistence.
 
 If Ruby cannot find the gems, the local rbenv Ruby 4.0.7 installation
 had the dependencies. Try `RBENV_VERSION=4.0.7 rbenv exec ruby -I../sidekiq/lib examples/sidekiq_smoke.rb`.
@@ -72,7 +81,7 @@ still exercise the server. If crates.io is unavailable, use Cargo's
 4. Sidekiq's `lib/sidekiq/client.rb` registers the queue with SADD queues
    and pushes JSON via LPUSH queue:NAME. [store.rs](../src/store.rs) uses
    16 independently locked databases with byte keys, optional monotonic
-   deadlines and string, deque or set values. Access also removes expired keys.
+   deadlines and string, deque, set, sorted-set or hash values. Access also removes expired keys.
 5. `lib/sidekiq/fetch.rb` calls BRPOP with ordered queue keys and a timeout.
    The server flushes earlier replies before waiting. Under one database lock,
    the store checks queues in order and pops from the right. It subscribes to
@@ -137,11 +146,96 @@ argument errors, expiry, RESP2/3 results and two concurrent pollers racing
 for one due member while a future member stays put (20 rounds). The extended
 Ruby smoke passed against a disposable server, including cache recovery.
 
-Next steps: use remaining Sidekiq suite failures to prioritize transactions,
-hashes or additional sorted-set forms. Retry insertion already uses ZADD,
-but full retry/dead-job cleanup also needs MULTI/EXEC. Keep changes guided by
-actual call sites and observable wire behavior.
+**Transaction milestone implemented.** MULTI, EXEC and DISCARD use a
+per-connection queue of owned command arguments. A command/arity table checks
+requests before queuing; queue-time errors dirty the transaction and EXEC
+returns EXECABORT. Runtime errors stay in EXEC's reply array, execution
+continues, and successful writes are not rolled back. Nested MULTI returns
+an error without discarding queued work. Disconnect/DISCARD discard it.
+Malformed EXEC arity aborts/reset the active transaction, matching Redis.
+WATCH/UNWATCH and optimistic concurrency are not implemented.
 
-Other gaps include hashes, transactions, scanning, metrics and INFO.
+The Store now has a shared RwLock execution gate. Ordinary dispatch and BRPOP
+queue checks take a read lock; EXEC takes its write lock for the whole batch,
+including SELECT across databases and script-cache operations. Database locks
+remain independent for ordinary commands. Expiry sweeping also participates
+in the gate. All guards are dropped before socket writes or async waits;
+blocked consumers see the final transaction state after wakeup. EXEC freezes
+the expiry clock for its batch and executes BRPOP without waiting. Future
+commands that bypass ordinary dispatch must also participate in this gate.
+
+Transaction queue limits reuse the configured maximum frame bytes (aggregate
+queued RESP frame sizes) and maximum arguments (queued command count). An
+exceeded limit produces OOM, releases queued arguments and dirties EXEC.
+These are deliberate local limits, not Redis's memory-management policy.
+The queue validation table must stay aligned with supported commands and
+subcommands when command support changes.
+
+Ten permanent wire tests cover visibility, cross-database SELECT, discard,
+abort, runtime errors, binary/fragmented arguments, bounded queues, RESP3
+types, scripts, blocked consumers and concurrent readers. A local comparison
+matched 160 transaction replies with Redis across RESP2/3. The separate Ruby
+smoke passed against a fresh server, including Sidekiq's paginator,
+SortedEntry#add_to_queue, DeadSet#kill/trim and Queue#clear.
+
+**Hash milestone implemented.** HSET (multiple pairs), HMSET, HSETNX, HGET,
+HMGET, HGETALL, HDEL, HLEN, HEXISTS, HKEYS, HVALS and HINCRBY are available.
+Hashes use a BTreeMap of owned byte fields and values; field enumeration is
+deterministic but Redis's field order is unspecified. HGETALL uses the existing
+Map reply (flat array in RESP2, map in RESP3). HMGET preserves argument order,
+duplicates and null placeholders. Updates preserve expiry and HDEL removes
+the key after its last field. HINCRBY accepts canonical signed 64-bit integers,
+checks overflow and leaves fields unchanged on errors. Invalid increments
+are rejected before key/type lookup, matching Redis's error precedence.
+
+Hash arity metadata is shared with transaction queue validation. An incomplete
+HSET field/value pair is a runtime error in EXEC, while insufficient command
+arity dirties the queue. Seven permanent wire tests cover binary data,
+empty/missing results, response shapes, expiry/database isolation, errors,
+transactions and concurrent increments. A local comparison matched 496 hash
+replies with Redis across RESP2/3, normalizing unspecified field order.
+
+The extended Ruby smoke invokes Launcher#heartbeat with one WORK_STATE entry,
+checks ProcessSet[identity], decodes the HGETALL worker state as Sidekiq::Work,
+checks process/work TTLs, then publishes an idle heartbeat and verifies worker
+hash removal. Cleanup removes its process keys and registration. This passed
+against a disposable server. Full worker boot and job-method execution remain
+unverified. HSCAN and HINCRBYFLOAT remain unsupported. ProcessSet/WorkSet
+enumeration is covered by the SSCAN milestone below.
+
+**SSCAN milestone implemented.** SSCAN accepts an unsigned 64-bit cursor,
+MATCH and positive signed-64-bit COUNT, with default count 10. The reply is
+always an array of bulk cursor plus member array, including in RESP3. MATCH
+supports Redis's case-sensitive byte glob semantics, including escapes,
+negated classes, reversed ranges and malformed/unclosed classes. Cursor
+validation precedes key lookup; missing keys return cursor 0/empty array and
+wrong types return WRONGTYPE before option parsing, matching local Redis.
+
+Set storage now uses an ordered map of stable DefaultHasher buckets, each
+containing an ordered collision set. Cursors advance past examined buckets,
+so deletions/insertions before a cursor do not shift remaining pages. All
+members present continuously throughout a full iteration are visited; scans
+are not snapshots. New/deleted/re-added members have no inclusion guarantee.
+There is no per-client cursor state or snapshot cache. Hashes need only remain
+stable within this in-memory server's lifetime. Cursors and page boundaries
+are opaque and deliberately differ from Redis. COUNT counts examined members
+before MATCH filtering; collisions may exceed the hint, and empty pages can
+carry nonzero cursors. Set membership operations now cost O(log n); scanning
+starts at O(log n) plus examined members and pattern-matching cost.
+
+Five permanent wire tests cover cross-connection cursors, count changes,
+removal/insertion between pages, empty filtered pages, binary globs, RESP2/3
+shapes, argument/error precedence, expiry/database isolation and transactions.
+A local comparison matched 656 full MATCH scans with Redis across RESP2/3,
+including every byte value and malformed patterns, comparing complete member
+sets rather than implementation-specific page/cursor values.
+The Ruby smoke verifies ProcessSet enumeration, WorkSet enumeration/size/
+find_work, stale-process cleanup, and empty WorkSet after idle publication.
+It resets `process_cleanup` on the disposable server so cleanup can be tested
+on repeat runs. The optional capture contains 383 SSCAN calls, all with key
+and cursor and no options.
+
+Next steps: use remaining Sidekiq suite errors to prioritize SCAN/HSCAN/ZSCAN,
+additional sorted-set forms, metrics or INFO. Full worker boot is unverified.
 Check the actual worker startup path before prioritizing them. The current
 HELLO reports kiqme's own version. Redis version checks may need attention.
