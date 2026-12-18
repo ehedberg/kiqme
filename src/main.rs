@@ -60,6 +60,7 @@ async fn main() -> io::Result<()> {
     });
     for id in 1i64.. {
         let (stream, _) = listener.accept().await?;
+        stream.set_nodelay(true)?;
         let store = store.clone();
         tokio::spawn(async move {
             if let Err(e) = serve(stream, limits, id, store).await {

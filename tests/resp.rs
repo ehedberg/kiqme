@@ -76,7 +76,6 @@ fn reply_versions() {
 }
 
 #[tokio::test]
-#[ignore = "requires loopback TCP sockets"]
 async fn tcp_pipeline_switches_protocol_and_closes_on_malformed_input() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap())
