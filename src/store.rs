@@ -49,6 +49,7 @@ struct Database {
 pub struct Store(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
+    info: Arc<crate::info::Info>,
     execution: RwLock<()>,
     databases: [Database; 16],
     scripts: crate::scripts::ScriptCache,
@@ -84,6 +85,43 @@ impl Commands<'_> {
     }
 }
 impl Store {
+    pub(crate) fn connection(&self) -> crate::info::Connection {
+        self.0.info.connect()
+    }
+
+    fn info(&self, sections: &[&[u8]], now: Instant) -> Reply<'static> {
+        let mut payload = 0;
+        let mut keyspace = String::new();
+        for (i, db) in self.0.databases.iter().enumerate() {
+            let mut keys = db.keys.lock().unwrap();
+            keys.retain(|_, e| e.live(now));
+            let mut expires = 0;
+            let mut ttl = 0u128;
+            for (key, entry) in keys.iter() {
+                payload += key.len()
+                    + match &entry.value {
+                        Value::String(v) => v.len(),
+                        Value::List(v) => v.iter().map(Vec::len).sum(),
+                        Value::Set(v) => v.iter().map(Vec::len).sum(),
+                        Value::Hash(v) => v.payload_bytes(),
+                        Value::SortedSet(v) => v.payload_bytes(),
+                    };
+                if let Some(end) = entry.expires {
+                    expires += 1;
+                    ttl += end.duration_since(now).as_millis();
+                }
+            }
+            if !keys.is_empty() {
+                keyspace.push_str(&format!(
+                    "db{i}:keys={},expires={expires},avg_ttl={}\r\n",
+                    keys.len(),
+                    ttl.checked_div(expires).unwrap_or(0)
+                ));
+            }
+        }
+        self.0.info.reply(sections, payload, &keyspace)
+    }
+
     pub(crate) fn with_commands<T>(
         &self,
         transaction: bool,
@@ -152,6 +190,9 @@ impl Store {
     }
 
     fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]], now: Instant) -> Reply<'static> {
+        if cmd == b"INFO" {
+            return self.info(a, now);
+        }
         if cmd == b"SCRIPT" {
             return self.0.scripts.execute(a);
         }

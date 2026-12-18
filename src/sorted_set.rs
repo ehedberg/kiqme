@@ -35,6 +35,13 @@ fn bound(b: &[u8]) -> Option<(f64, bool)> {
     Some((score(if exclusive { &b[1..] } else { b })?, exclusive))
 }
 impl SortedSet {
+    pub(crate) fn payload_bytes(&self) -> usize {
+        self.0
+            .keys()
+            .map(|k| k.len() + std::mem::size_of::<f64>())
+            .sum()
+    }
+
     pub(crate) fn scan(&self, scan: &crate::scan::Scan<'_>) -> Reply<'static> {
         scan.page(self.0.iter().map(|(k, v)| (k.as_slice(), v)), |k, v| {
             vec![

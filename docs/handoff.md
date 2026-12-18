@@ -2,23 +2,20 @@
 
 ## Checkpoint · December 18, 2026
 
-**Immediate and scheduled jobs work end to end.** The Ruby smoke test uses
-unmodified Sidekiq 8.1.9 client, Scheduled::Enq and BasicFetch over TCP.
-It verifies queue name, JID and arguments without running the Ruby job method.
-It also flushes the script cache between promotions and verifies Sidekiq's
-NOSCRIPT reload/retry, while leaving a future job scheduled. Full worker
-boot and full retry/dead-job flows remain unverified or unsupported.
-The smoke test also verifies transactional pagination, scheduled-job removal,
-dead-job trimming and queue clearing through Sidekiq's API.
-Eric reported 782 runs, 5513 assertions, 0 failures, 23 errors and 2 skips
-after ZINCRBY (original baseline: 30 failures / 258 errors). The full
-Sidekiq suite has not been rerun for the BITFIELD milestone. The user-provided
-`../sidekiq/t.out` confirms the post-ZINCRBY total of 23 errors: 13 in metrics
-(BITFIELD/BITFIELD_RO paths) and 10 at INFO (CLI/Web/config). The smoke test now
-also publishes real launcher heartbeats, looks up the process, decodes worker
-state and verifies idle cleanup, without starting worker or poller threads.
-It now also exercises ProcessSet and WorkSet enumeration, worker lookup/counts
-and stale-process cleanup through their real Sidekiq APIs.
+**Sidekiq compatibility suite is green.** Against a disposable kiqme server,
+the unmodified sibling Sidekiq 8.1.9 suite completed with **782 runs, 5656
+assertions, 0 failures, 0 errors, 2 skips** (19.7 seconds, seed recorded in the
+local test output). The original baseline was 30 failures / 258 errors. The
+latest pre-INFO run had 5598 assertions, 0 failures and 10 INFO-related errors.
+
+Both Ruby smokes pass. `examples/sidekiq_smoke.rb` covers immediate/scheduled
+jobs, NOSCRIPT recovery, transactions, hashes, all scan families, rescheduling,
+metrics and process/worker API enumeration without starting worker threads.
+`examples/sidekiq_worker_smoke.rb` separately boots the actual Sidekiq CLI,
+waits for process registration, executes a real Ruby job, verifies its JID
+and result, requests graceful TERM shutdown, and checks acknowledgement,
+processed-stat flushing and registration cleanup. Full Redis behavior and
+durability are not implied by this result.
 
 The [README](../README.md) lists the implemented command subset. The initial
 checkout was on main with no commits at this checkpoint. A fresh clone
@@ -39,13 +36,14 @@ cargo test --test resp -- --ignored
 cargo run
 ```
 
-The regular suite now has 54 passing tests and one ignored TCP test.
+The regular Rust suite now has 58 passing tests and one ignored TCP test.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
 ```sh
 redis-cli -p 6380 -3 PING
 ruby -I../sidekiq/lib examples/sidekiq_smoke.rb
+ruby -I../sidekiq/lib examples/sidekiq_worker_smoke.rb
 ```
 
 Expect PONG, five `Fetched` lines, a promotion/NOSCRIPT verification message
@@ -314,7 +312,48 @@ Sidekiq's focused `test/metrics_test.rb` passed on a disposable kiqme process:
 12 runs, 101 assertions, zero failures/errors/skips. All Rust checks, separate
 TCP test and expanded Ruby smoke passed; the full Sidekiq suite is unverified.
 
-Next milestone: INFO, then a full worker boot/job-execution smoke. The latest
-full-suite output's remaining non-metrics errors all originate at INFO.
-Check the actual worker startup path before prioritizing them. The current
-HELLO reports kiqme's own version. Redis version checks may need attention.
+**INFO and real worker milestone implemented.** INFO supports the Server,
+Clients, Memory, Persistence, Stats, Replication and Keyspace sections, multiple
+section arguments and DEFAULT/ALL/EVERYTHING. Unknown sections produce no
+fields. Replies are CRLF-delimited text in a bulk string in RESP2/3. INFO
+participates in ordinary dispatch and transactions without reacquiring the
+execution gate. It visits all databases one lock at a time, excludes expired
+keys, and reports key/expiry counts and average TTL for nonempty databases.
+
+Identity is explicit: `server_name:kiqme`, actual `kiqme_version`, and
+`redis_version:7.0.0` with `kiqme_redis_version_purpose` identifying this as
+Sidekiq's minimum-version marker, not full Redis version compatibility. HELLO
+continues reporting kiqme's real version. `maxmemory_policy:noeviction` and
+`maxmemory:0` reflect the absence of eviction or a configured memory cap.
+Persistence is explicitly disabled. INFO does not implement Redis's full
+set of fields or sections.
+
+Shared INFO state tracks monotonic uptime, active connections and cumulative
+connections. Serve holds an RAII connection guard, so EOF, task cancellation
+and error exits decrement the active count. Memory counts logical stored bytes:
+keys, strings/list/set members, hash fields/values and 8-byte sorted-set scores.
+It excludes allocator/container overhead, script cache, connection buffers and
+transaction queues. The peak is sampled on INFO calls, with both measurement
+and sampling labeled in the response. INFO currently costs O(total stored
+entries) even for narrow section selections; concurrent normal commands may
+change other databases between samples, so it is not a global snapshot.
+
+Four permanent wire tests cover identity, RESP2/3 bulk encoding, section
+selection, payload/keyspace/peak accounting, expiry, shared connections,
+cancellation, and transaction execution. All formatting/Clippy/Rust tests and
+the separate TCP test pass. The expanded Ruby smoke passed. The real CLI
+worker smoke uses `examples/sidekiq_worker_job.rb`, starts one worker/poller
+process, verifies an actual `perform` result and graceful shutdown/stats.
+It accepts REDIS_URL and retains diagnostic logs on failure. Use a disposable
+server because this smoke increments global processed statistics.
+
+Full-suite validation command: from `../sidekiq`, run
+`RBENV_VERSION=4.0.7 REDIS_URL=redis://127.0.0.1:PORT/0 rbenv exec bundle exec rake test`
+against a fresh kiqme process. This milestone's full output is locally saved
+at `/tmp/kiqme-info-sidekiq-tests.out`; it is not a repository artifact.
+
+Next steps: choose the next goal from real deployment needs rather than test
+error counts. Persistence, broader Lua/transactions (WATCH), performance and
+resource limits remain separate design work.
+Worker startup and single-job execution are now verified as described above;
+more demanding workloads and failure recovery still need targeted coverage.

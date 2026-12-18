@@ -61,6 +61,7 @@ pub async fn serve(
     id: i64,
     store: Store,
 ) -> io::Result<()> {
+    let _connection = store.connection();
     let mut db = 0;
     let mut protocol = Protocol::default();
     let mut transaction: Option<Transaction> = None;

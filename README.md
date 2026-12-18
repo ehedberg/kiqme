@@ -9,7 +9,9 @@ Data lives in memory and is lost on restart. There is no authentication.
 ## Supported command subset
 
 - Connection and database commands: HELLO 2/3, CLIENT SETINFO, PING, ECHO,
-  SELECT (0–15), FLUSHDB.
+  SELECT (0–15), FLUSHDB, INFO (supported sections: Server, Clients, Memory,
+  Persistence, Stats, Replication, Keyspace; DEFAULT/ALL/EVERYTHING select
+  these sections, and unknown sections return no fields).
 - Transactions: MULTI, EXEC, DISCARD. Commands queue per connection; EXEC
   runs them atomically and returns an array of replies. Unknown commands or
   invalid command arity abort EXEC; runtime errors appear in the reply array
@@ -56,6 +58,16 @@ Data lives in memory and is lost on restart. There is no authentication.
   Unsupported script sources are rejected; there is no general Lua runtime
   or EVAL support. ASYNC flush currently completes synchronously.
 
+INFO identifies `server_name:kiqme` and the actual `kiqme_version`.
+`redis_version:7.0.0` is explicitly labeled as a Sidekiq minimum-version
+compatibility marker. It does not claim full Redis 7 compatibility. Uptime,
+connection counts and live keyspace counts are measured. Memory fields count
+logical stored bytes (keys, values, hash fields and 8-byte scores), excluding
+allocator/container overhead, scripts, connection buffers and transaction
+queues. The memory peak is sampled on INFO calls, not every write.
+There is no eviction or persistence; INFO reports this explicitly. INFO
+currently visits all stored entries even when selecting a narrow section.
+
 Sorted-set ranges and pops currently sort all members in memory (O(n log n)).
 ZADD INCR/GT/LT and BYLEX are unsupported. HSCAN NOVALUES and
 ZSCAN NOSCORES are unsupported. HSCAN/ZSCAN return flat bulk-string pairs
@@ -96,8 +108,19 @@ and exercises key/hash enumeration, scheduled-job search/JID lookup and
 rescheduling later and then due before promotion and fetching.
 It also persists and reads histogram buckets, checks accumulation/expiry,
 and flushes/queries execution metrics for successful and failed jobs.
-Worker/poller threads are not started. Full worker startup and full
-retry/dead-job flows remain unverified.
+That smoke does not start worker/poller threads. For a separate real CLI boot
+and job-execution check, run
+`ruby -I../sidekiq/lib examples/sidekiq_worker_smoke.rb` against a disposable
+kiqme server. It boots the sibling Sidekiq CLI, enqueues a job on a unique
+queue, verifies its Redis result/JID, requests graceful shutdown and checks
+acknowledgement, processed stats and process-registration cleanup. It removes
+its own job/queue/process keys; global processed statistics remain. Failed
+runs retain a temporary diagnostic worker log. REDIS_URL also applies here.
+
+The full Sidekiq suite passed against a disposable kiqme server: **782 runs,
+5656 assertions, 0 failures, 0 errors, 2 skips**. The real CLI worker smoke
+also passed. This is compatibility evidence for the exercised paths; full
+Redis compatibility and durability are not provided.
 
 The Tokio listener uses one task per connection. Defaults are 64 MiB
 per request and 65536 arguments. Override with `--bind`, `--max-frame`

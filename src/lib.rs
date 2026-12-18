@@ -1,5 +1,6 @@
 mod bitfield;
 mod hash;
+mod info;
 pub mod resp;
 mod scan;
 mod scripts;
