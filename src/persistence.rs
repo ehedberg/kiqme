@@ -15,6 +15,11 @@ pub(crate) type Change = (Vec<u8>, Option<Vec<u8>>);
 pub(crate) struct Persistence {
     db: redb::Database,
     #[cfg(test)]
+    pub(crate) commits: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(crate) pause:
+        std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    #[cfg(test)]
     pub(crate) fail_commit: std::sync::atomic::AtomicBool,
 }
 fn error(e: impl std::fmt::Display) -> io::Error {
@@ -78,7 +83,7 @@ impl Persistence {
                     (Value::List(v), 2) if identity.len() == 16 => {
                         let id = (u128::from_be_bytes(identity.try_into().map_err(|_| invalid())?)
                             ^ (1u128 << 127)) as i128;
-                        v.0.push_back((id, data.to_vec()));
+                        v.0.push_back((id, std::sync::Arc::new(data.to_vec())));
                     }
                     (Value::Hash(v), 3) => {
                         v.0.insert(identity.to_vec(), data.to_vec());
@@ -117,6 +122,10 @@ impl Persistence {
             Self {
                 db,
                 #[cfg(test)]
+                commits: Default::default(),
+                #[cfg(test)]
+                pause: Default::default(),
+                #[cfg(test)]
                 fail_commit: std::sync::atomic::AtomicBool::new(false),
             },
             maps,
@@ -149,7 +158,18 @@ impl Persistence {
                 }
             }
         }
-        write.commit().map_err(error)
+        #[cfg(test)]
+        let pause = self.pause.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some((ready, resume)) = pause {
+            ready.send(()).unwrap();
+            resume.recv().unwrap();
+        }
+        write.commit().map_err(error)?;
+        #[cfg(test)]
+        self.commits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 }
 fn prefix(db: usize, key: &[u8]) -> io::Result<Vec<u8>> {
@@ -265,6 +285,58 @@ pub(crate) fn diff(
     after: Option<&Entry>,
     changes: &mut Vec<Change>,
 ) -> io::Result<()> {
+    // List positions are ordered and stable. Merge borrowed entries instead of
+    // constructing two complete encoded copies of a potentially large queue.
+    if let (Some(before), Some(after)) = (before, after)
+        && let (Value::List(old), Value::List(new)) = (&before.value, &after.value)
+    {
+        let mut prefix = prefix(db, key)?;
+        prefix.push(2);
+        let mut add = |id: i128, value: Option<&Vec<u8>>| {
+            let mut key = prefix.clone();
+            key.extend_from_slice(&((id as u128) ^ (1u128 << 127)).to_be_bytes());
+            changes.push((key, value.cloned()));
+        };
+        let mut old = old.0.iter().peekable();
+        let mut new = new.0.iter().peekable();
+        while old.peek().is_some() || new.peek().is_some() {
+            match (old.peek(), new.peek()) {
+                (Some((a, av)), Some((b, bv))) if a == b => {
+                    if !std::sync::Arc::ptr_eq(av, bv) && av != bv {
+                        add(*b, Some(bv));
+                    }
+                    old.next();
+                    new.next();
+                }
+                (Some((a, _)), Some((b, _))) if a < b => {
+                    add(*a, None);
+                    old.next();
+                }
+                (Some((a, _)), None) => {
+                    add(*a, None);
+                    old.next();
+                }
+                (_, Some((b, value))) => {
+                    add(*b, Some(value));
+                    new.next();
+                }
+                _ => unreachable!(),
+            }
+        }
+        if before.expires != after.expires {
+            // Metadata is tiny; reuse the format encoder without visiting elements.
+            let entry = Entry {
+                value: Value::List(Default::default()),
+                expires: after.expires,
+            };
+            changes.extend(
+                records(db, key, Some(&entry))?
+                    .into_iter()
+                    .map(|(k, v)| (k, Some(v))),
+            );
+        }
+        return Ok(());
+    }
     let old = records(db, key, before)?;
     let mut new = records(db, key, after)?;
     for (key, value) in old {
@@ -354,6 +426,60 @@ mod entry_diff_tests {
             diff(0, b"key", Some(&after), Some(&expires), &mut changes).unwrap();
             assert_eq!(changes.len(), 1);
             assert_eq!(changes[0].0.last(), Some(&0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod list_merge_tests {
+    use super::*;
+    #[test]
+    fn borrowed_list_merge_matches_record_diff_for_reused_positions_and_ttls() {
+        let mut list = crate::list::List::default();
+        let mut states = vec![];
+        for n in 0..40 {
+            if n % 9 == 0 {
+                list = Default::default();
+            }
+            if n % 2 == 0 {
+                list.push_front(vec![n, 0, 255]);
+            } else {
+                list.push_back(vec![n]);
+            }
+            if n % 3 == 0 {
+                list.pop_front();
+            }
+            if n % 4 == 0 {
+                list.pop_back();
+            }
+            if n % 5 == 0 {
+                list.retain(|value| value[0] % 3 != 0);
+            }
+            states.push(Entry {
+                value: Value::List(list.clone()),
+                expires: (n % 2 == 0)
+                    .then_some(UNIX_EPOCH + Duration::from_secs(123 + u64::from(n))),
+            });
+        }
+        for before in &states {
+            for after in &states {
+                let old = records(3, b"q\0", Some(before)).unwrap();
+                let mut expected = records(3, b"q\0", Some(after)).unwrap();
+                let mut reference = vec![];
+                for (key, value) in old {
+                    match expected.remove(&key) {
+                        Some(next) if next != value => reference.push((key, Some(next))),
+                        None => reference.push((key, None)),
+                        _ => (),
+                    }
+                }
+                reference.extend(expected.into_iter().map(|(k, v)| (k, Some(v))));
+                let mut actual = vec![];
+                diff(3, b"q\0", Some(before), Some(after), &mut actual).unwrap();
+                actual.sort();
+                reference.sort();
+                assert_eq!(actual, reference);
+            }
         }
     }
 }

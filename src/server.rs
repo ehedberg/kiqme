@@ -68,8 +68,9 @@ impl ConnectionState {
         consumed: usize,
         limits: Limits,
         id: i64,
-        store: &Store,
+        store: &Commands<'_>,
     ) -> io::Result<Vec<u8>> {
+        store.begin_command();
         let Self {
             db,
             protocol,
@@ -114,17 +115,14 @@ impl ConnectionState {
                         Some(tx) => {
                             // No socket I/O or async waits while the execution gate is held.
                             // Encode each reply before dropping its owned queued arguments.
-                            store.with_commands(true, |commands| -> io::Result<()> {
-                                output.extend_from_slice(
-                                    format!("*{}\r\n", tx.commands.len()).as_bytes(),
-                                );
-                                for args in &tx.commands {
-                                    let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                                    dispatch(&args, protocol, id, commands, db)
-                                        .encode(*protocol, &mut output)?;
-                                }
-                                Ok(())
-                            })?;
+                            output.extend_from_slice(
+                                format!("*{}\r\n", tx.commands.len()).as_bytes(),
+                            );
+                            for args in &tx.commands {
+                                let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
+                                dispatch(&args, protocol, id, store, db)
+                                    .encode(*protocol, &mut output)?;
+                            }
                             return Ok(output);
                         }
                     },
@@ -165,9 +163,7 @@ impl ConnectionState {
             return Ok(output);
         }
 
-        store.with_commands(false, |commands| {
-            dispatch(args, protocol, id, commands, db).encode(*protocol, &mut output)
-        })?;
+        dispatch(args, protocol, id, store, db).encode(*protocol, &mut output)?;
         Ok(output)
     }
 }
@@ -184,7 +180,9 @@ pub async fn serve(
     let mut input = BytesMut::with_capacity(8192);
     let mut output = Vec::new();
     loop {
-        let n = stream.read_buf(&mut (&mut input).limit(8192)).await?;
+        let n = stream
+            .read_buf(&mut (&mut input).limit(if store.is_persistent() { 65536 } else { 8192 }))
+            .await?;
         if n == 0 {
             return Ok(());
         }
@@ -212,24 +210,49 @@ pub async fn serve(
                         input.extend_from_slice(&pending);
                         continue;
                     }
-                    let consumed = req.consumed;
-                    let reply = if store.is_persistent() {
-                        let args: Vec<_> = req.args.iter().map(|a| a.to_vec()).collect();
-                        let store = store.clone();
-                        let (next, reply) = tokio::task::spawn_blocking(move || {
-                            let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                            let reply = state.request(&args, consumed, limits, id, &store);
-                            (state, reply)
-                        })
-                        .await
-                        .map_err(io::Error::other)?;
+                    if store.is_persistent() {
+                        let mut requests = Vec::new();
+                        let mut size = 0;
+                        // Only batch complete, already-buffered requests. BRPOP is a barrier.
+                        while let Some(req) = decoder.decode(&input, limits).ok().flatten() {
+                            if !requests.is_empty() && req.args[0].eq_ignore_ascii_case(b"BRPOP") {
+                                break;
+                            }
+                            let consumed = req.consumed;
+                            requests.push((
+                                req.args.iter().map(|a| a.to_vec()).collect::<Vec<_>>(),
+                                consumed,
+                            ));
+                            input.advance(consumed);
+                            size += consumed;
+                            if requests.len() >= 64 || size >= 1024 * 1024 {
+                                break;
+                            }
+                        }
+                        let queued = state.transaction.as_ref().map_or(0, |tx| tx.bytes);
+                        let (next, reply) = store
+                            .submit(size.saturating_add(queued), move |commands| {
+                                let mut output = Vec::new();
+                                for (args, consumed) in requests {
+                                    let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
+                                    output.extend_from_slice(
+                                        &state.request(&args, consumed, limits, id, commands)?,
+                                    );
+                                }
+                                Ok((state, output))
+                            })
+                            .await?;
                         state = next;
-                        reply?
+                        output.extend_from_slice(&reply);
                     } else {
-                        state.request(&req.args, consumed, limits, id, &store)?
-                    };
-                    output.extend_from_slice(&reply);
-                    input.advance(consumed);
+                        let consumed = req.consumed;
+                        let transaction = req.args[0].eq_ignore_ascii_case(b"EXEC");
+                        let reply = store.with_commands(transaction, |commands| {
+                            state.request(&req.args, consumed, limits, id, commands)
+                        })?;
+                        output.extend_from_slice(&reply);
+                        input.advance(consumed);
+                    }
                 }
                 Ok(None) => break,
                 Err(reason) => {

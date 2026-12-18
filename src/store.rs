@@ -1,11 +1,11 @@
 use crate::resp::Reply::{self, *};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
     io,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex, OnceLock, RwLock},
     time::{Duration, SystemTime},
 };
 use tokio::sync::Notify;
@@ -52,9 +52,10 @@ struct Database {
     changed: Notify,
 }
 #[derive(Default, Clone)]
-pub struct Store(Arc<Shared>);
+pub struct Store(pub(crate) Arc<Shared>);
 #[derive(Default)]
-struct Shared {
+pub(crate) struct Shared {
+    writer: OnceLock<crate::writer::Writer>,
     persistence: Option<crate::persistence::Persistence>,
     failed: AtomicBool,
     info: Arc<crate::info::Info>,
@@ -85,10 +86,18 @@ fn index(i: i64, len: usize) -> i64 {
 // reuse ordinary dispatch without reacquiring the gate for each queued command.
 pub(crate) struct Commands<'a> {
     store: &'a Store,
-    now: SystemTime,
+    now: Cell<SystemTime>,
     journal: RefCell<BTreeMap<(usize, Data), Option<Entry>>>,
 }
 impl Commands<'_> {
+    pub(crate) fn begin_command(&self) {
+        // Memory dispatch already constructs one context per request. Only the
+        // persistent writer reuses a context across multiple requests.
+        if self.store.is_persistent() {
+            self.now.set(SystemTime::now());
+        }
+    }
+
     fn capture(&self, db: usize, cmd: &[u8], a: &[&[u8]]) {
         if !self.store.is_persistent() || cmd == b"SCRIPT" {
             return;
@@ -143,7 +152,7 @@ impl Commands<'_> {
             };
             let mut journal = self.journal.borrow_mut();
             for key in keys {
-                if read_only && map.get(key).is_none_or(|entry| entry.live(self.now)) {
+                if read_only && map.get(key).is_none_or(|entry| entry.live(self.now.get())) {
                     continue;
                 }
                 journal
@@ -176,7 +185,7 @@ impl Commands<'_> {
 
     pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
         self.capture(db, cmd, a);
-        self.store.execute(db, cmd, a, self.now)
+        self.store.execute(db, cmd, a, self.now.get())
     }
 }
 impl Store {
@@ -236,6 +245,18 @@ impl Store {
         self.0.persistence.is_some()
     }
 
+    pub(crate) async fn submit<T: Send + 'static>(
+        &self,
+        bytes: usize,
+        operation: impl FnOnce(&Commands<'_>) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        self.0
+            .writer
+            .get_or_init(|| crate::writer::Writer::new(Arc::downgrade(&self.0)))
+            .submit(bytes, operation)
+            .await
+    }
+
     pub(crate) fn with_commands<T>(
         &self,
         transaction: bool,
@@ -249,7 +270,7 @@ impl Store {
             }
             let commands = Commands {
                 store: self,
-                now: SystemTime::now(),
+                now: Cell::new(SystemTime::now()),
                 journal: RefCell::new(BTreeMap::new()),
             };
             match f(&commands) {
@@ -286,7 +307,7 @@ impl Store {
                 db.keys
                     .lock()
                     .unwrap()
-                    .retain(|_, entry| entry.live(commands.now));
+                    .retain(|_, entry| entry.live(commands.now.get()));
             }
             Ok(())
         })
@@ -310,14 +331,13 @@ impl Store {
         loop {
             let changed = self.0.databases[db].changed.notified();
             let reply = if self.is_persistent() {
-                let store = self.clone();
                 let args: Vec<_> = args.iter().map(|a| a.to_vec()).collect();
-                tokio::task::spawn_blocking(move || {
+                self.submit(args.iter().map(Vec::len).sum(), move |commands| {
                     let a: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                    store.with_commands(false, |commands| Ok(commands.execute(db, b"BRPOP", &a)))
+                    commands.begin_command();
+                    Ok(commands.execute(db, b"BRPOP", &a))
                 })
-                .await
-                .map_err(io::Error::other)??
+                .await?
             } else {
                 self.with_commands(false, |commands| Ok(commands.execute(db, b"BRPOP", args)))?
             };
@@ -934,6 +954,256 @@ mod persistence_waiter_tests {
                 .unwrap()
                 .unwrap()
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod group_commit_tests {
+    use super::*;
+    fn pause(store: &Store) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        *store.0.persistence.as_ref().unwrap().pause.lock().unwrap() = Some((ready, release));
+        (waiting, resume)
+    }
+    async fn ready(waiting: std::sync::mpsc::Receiver<()>) {
+        tokio::task::spawn_blocking(move || waiting.recv_timeout(Duration::from_secs(10)).unwrap())
+            .await
+            .unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn grouped_replies_wait_for_durability_and_recover() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("group.redb");
+        let store = Store::open(&path).unwrap();
+        let (waiting, resume) = pause(&store);
+        let first = store.clone();
+        let first = tokio::spawn(async move {
+            first
+                .submit(32, |c| Ok(c.execute(0, b"SET", &[b"warm", b"up"])))
+                .await
+        });
+        ready(waiting).await;
+        let mut jobs = Vec::new();
+        for _ in 0..32 {
+            let store = store.clone();
+            jobs.push(tokio::spawn(async move {
+                store
+                    .submit(512, |c| {
+                        let mut replies = Vec::new();
+                        for _ in 0..16 {
+                            c.begin_command();
+                            replies.push(c.execute(0, b"INCR", &[b"counter"]));
+                        }
+                        Ok(replies)
+                    })
+                    .await
+            }));
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while store.0.writer.get().unwrap().queued() != 32 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let (waiting, release) = pause(&store);
+        resume.send(()).unwrap();
+        first.await.unwrap().unwrap();
+        ready(waiting).await;
+        assert!(jobs.iter().all(|job| !job.is_finished()));
+        assert_eq!(
+            store
+                .0
+                .persistence
+                .as_ref()
+                .unwrap()
+                .commits
+                .load(Ordering::Relaxed),
+            1
+        );
+        release.send(()).unwrap();
+        let mut numbers = Vec::new();
+        for job in jobs {
+            for reply in job.await.unwrap().unwrap() {
+                if let Integer(n) = reply {
+                    numbers.push(n);
+                } else {
+                    panic!("expected integer");
+                }
+            }
+        }
+        numbers.sort();
+        assert_eq!(numbers, (1..=512).collect::<Vec<_>>());
+        assert_eq!(
+            store
+                .0
+                .persistence
+                .as_ref()
+                .unwrap()
+                .commits
+                .load(Ordering::Relaxed),
+            2
+        );
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert!(
+            matches!(store.with_commands(false, |c| Ok(c.execute(0, b"GET", &[b"counter"]))).unwrap(), Owned(v) if v == b"512")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wire_pipeline_is_one_commit_and_withholds_read_replies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("wire.redb")).unwrap();
+        let (mut client, server) = tokio::io::duplex(65536);
+        let server = tokio::spawn(crate::server::serve(
+            server,
+            Default::default(),
+            1,
+            store.clone(),
+        ));
+        let (waiting, resume) = pause(&store);
+        let mut wire = b"*2\r\n$6\r\nSELECT\r\n$1\r\n3\r\n".to_vec();
+        for _ in 0..16 {
+            wire.extend_from_slice(b"*2\r\n$4\r\nINCR\r\n$1\r\nx\r\n");
+        }
+        wire.extend_from_slice(b"*2\r\n$3\r\nGET\r\n$1\r\nx\r\n");
+        client.write_all(&wire).await.unwrap();
+        ready(waiting).await;
+        let mut byte = [0];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), client.read(&mut byte))
+                .await
+                .is_err()
+        );
+        resume.send(()).unwrap();
+        let expected = format!(
+            "+OK\r\n{}$2\r\n16\r\n",
+            (1..=16).map(|n| format!(":{n}\r\n")).collect::<String>()
+        );
+        let mut output = vec![0; expected.len()];
+        client.read_exact(&mut output).await.unwrap();
+        assert_eq!(output, expected.as_bytes());
+        assert_eq!(
+            store
+                .0
+                .persistence
+                .as_ref()
+                .unwrap()
+                .commits
+                .load(Ordering::Relaxed),
+            1
+        );
+        client.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oversized_envelope_applies_backpressure_without_splitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("budget.redb")).unwrap();
+        let (waiting, resume) = pause(&store);
+        let first = store.clone();
+        let first = tokio::spawn(async move {
+            first
+                .submit(64 * 1024 * 1024 + 1, |c| {
+                    Ok(c.execute(0, b"SET", &[b"large", b"yes"]))
+                })
+                .await
+        });
+        ready(waiting).await;
+        let second = store.clone();
+        let mut second = tokio::spawn(async move {
+            second
+                .submit(32, |c| Ok(c.execute(0, b"GET", &[b"large"])))
+                .await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut second)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.0.writer.get().unwrap().queued(), 0);
+        resume.send(()).unwrap();
+        first.await.unwrap().unwrap();
+        assert!(matches!(second.await.unwrap().unwrap(), Owned(v) if v == b"yes"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn group_failure_withholds_all_success_and_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("failed.redb");
+        let store = Store::open(&path).unwrap();
+        let (waiting, resume) = pause(&store);
+        let first = store.clone();
+        let first = tokio::spawn(async move {
+            first
+                .submit(32, |c| Ok(c.execute(0, b"SET", &[b"warm", b"up"])))
+                .await
+        });
+        ready(waiting).await;
+        let mut jobs = Vec::new();
+        for _ in 0..8 {
+            let store = store.clone();
+            jobs.push(tokio::spawn(async move {
+                store
+                    .submit(128, |c| {
+                        for _ in 0..16 {
+                            c.execute(0, b"INCR", &[b"counter"]);
+                        }
+                        Ok(())
+                    })
+                    .await
+            }));
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while store.0.writer.get().unwrap().queued() != 8 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        store
+            .0
+            .persistence
+            .as_ref()
+            .unwrap()
+            .fail_commit
+            .store(true, Ordering::Relaxed);
+        resume.send(()).unwrap();
+        first.await.unwrap().unwrap();
+        for job in jobs {
+            assert!(job.await.unwrap().is_err());
+        }
+        assert_eq!(
+            store
+                .0
+                .persistence
+                .as_ref()
+                .unwrap()
+                .commits
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert!(
+            store
+                .submit(10, |c| Ok(c.execute(0, b"GET", &[b"counter"])))
+                .await
+                .is_err()
+        );
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert!(matches!(
+            store
+                .with_commands(false, |c| Ok(c.execute(0, b"GET", &[b"counter"])))
+                .unwrap(),
+            Null
+        ));
+        assert!(
+            matches!(store.with_commands(false, |c| Ok(c.execute(0, b"GET", &[b"warm"]))).unwrap(), Owned(v) if v == b"up")
         );
     }
 }

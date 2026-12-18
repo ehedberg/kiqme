@@ -6,8 +6,9 @@ Rust 2024 server for exploring Sidekiq Redis compatibility. Run `cargo run`
 to listen on 127.0.0.1:6380. The server accepts pipelined RESP2/3 commands.
 Without `--data`, data lives in memory and is lost on restart. Use
 `cargo run -- --data ./kiqme.redb` for redb-backed persistence. Commits are
-durable before successful replies; EXEC and scheduler operations commit
-atomically. Expiration deadlines survive restarts and include downtime.
+durable before successful replies. Buffered pipelines and concurrent clients
+share group commits; EXEC and scheduler operations remain atomic, and BRPOP
+preserves connection ordering. Expiration deadlines survive restarts and include downtime.
 See [storage design, format and limits](docs/storage.md). There is no authentication.
 
 ## Supported command subset

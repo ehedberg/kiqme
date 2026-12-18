@@ -11,3 +11,4 @@ mod set;
 mod sorted_set;
 pub mod store;
 mod transaction;
+mod writer;

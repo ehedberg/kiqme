@@ -189,7 +189,11 @@ fn persistence_child() {
     runtime.block_on(async {
         let store = Store::open(Path::new(&path)).unwrap();
         let (mut c, _task) = connect(&store);
-        if mode == "queued" {
+        if mode == "pipeline" {
+            send(&mut c, &"INCR counter\n".repeat(16)).await;
+            let expected: String = (1..=16).map(|n| format!(":{n}\r\n")).collect();
+            expect(&mut c, expected.as_bytes()).await;
+        } else if mode == "queued" {
             send(&mut c, "SET durable yes\nMULTI\nSET queued nope").await;
             expect(&mut c, b"+OK\r\n+OK\r\n+QUEUED\r\n").await;
         } else {
@@ -445,4 +449,113 @@ async fn exec_runtime_errors_commit_successes_while_disconnect_discards_queued_w
     send(&mut c, "MGET a b").await;
     expect(&mut c, b"*2\r\n$4\r\ntext\r\n$3\r\nyes\r\n").await;
     close(c, task).await;
+}
+
+#[tokio::test]
+async fn pipeline_exec_and_blocking_pop_are_ordered_and_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("barriers.redb");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    let (mut producer, producer_task) = connect(&store);
+    send(
+        &mut c,
+        "MULTI\nRPUSH q before\nEXEC\nBRPOP q 0\nBRPOP q 0\nSET after yes\nGET after",
+    )
+    .await;
+    expect(
+        &mut c,
+        b"+OK\r\n+QUEUED\r\n*1\r\n:1\r\n*2\r\n$1\r\nq\r\n$6\r\nbefore\r\n",
+    )
+    .await;
+    send(&mut producer, "GET after").await;
+    expect(&mut producer, b"$-1\r\n").await;
+    send(&mut producer, "RPUSH q later").await;
+    expect(&mut producer, b":1\r\n").await;
+    expect(
+        &mut c,
+        b"*2\r\n$1\r\nq\r\n$5\r\nlater\r\n+OK\r\n$3\r\nyes\r\n",
+    )
+    .await;
+    close(c, task).await;
+    close(producer, producer_task).await;
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(
+        &mut c,
+        "LLEN q\nGET after\nMULTI\nBRPOP q 0\nSET inside yes\nEXEC",
+    )
+    .await;
+    expect(
+        &mut c,
+        b":0\r\n$3\r\nyes\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n*-1\r\n+OK\r\n",
+    )
+    .await;
+    close(c, task).await;
+}
+
+#[tokio::test]
+async fn persistent_pipeline_keeps_valid_prefix_on_protocol_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefix.redb");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(
+        &mut c,
+        "SET prefix saved\nHELLO 3\nSELECT 2\nSET other saved",
+    )
+    .await;
+    c.write_all(b"!invalid\r\n").await.unwrap();
+    let mut output = Vec::new();
+    c.read_to_end(&mut output).await.unwrap();
+    assert!(output.starts_with(b"+OK\r\n%7\r\n"));
+    assert!(output.ends_with(b"+OK\r\n+OK\r\n-ERR Protocol error: unexpected type\r\n"));
+    task.await.unwrap().unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c, "GET prefix\nSELECT 2\nGET other").await;
+    expect(&mut c, b"$5\r\nsaved\r\n+OK\r\n$5\r\nsaved\r\n").await;
+    close(c, task).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigkill_recovers_every_acknowledged_pipeline_increment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pipeline.redb");
+    kill_child(&path, "pipeline");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c, "GET counter").await;
+    expect(&mut c, b"$2\r\n16\r\n").await;
+    close(c, task).await;
+}
+
+#[tokio::test]
+async fn exec_spanning_pipeline_batches_is_indivisible_to_other_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("exec.redb")).unwrap();
+    let (mut writer, writer_task) = connect(&store);
+    let (mut reader, reader_task) = connect(&store);
+    // More than the server's 64-request envelope: queued writes must stay private.
+    send(&mut writer, &format!("MULTI\n{}", "INCR x\n".repeat(100))).await;
+    expect(
+        &mut writer,
+        format!("+OK\r\n{}", "+QUEUED\r\n".repeat(100)).as_bytes(),
+    )
+    .await;
+    send(&mut reader, "GET x").await;
+    expect(&mut reader, b"$-1\r\n").await;
+    send(&mut writer, "EXEC\nGET x").await;
+    let expected = format!(
+        "*100\r\n{}$3\r\n100\r\n",
+        (1..=100).map(|n| format!(":{n}\r\n")).collect::<String>()
+    );
+    expect(&mut writer, expected.as_bytes()).await;
+    send(&mut reader, "GET x").await;
+    expect(&mut reader, b"$3\r\n100\r\n").await;
+    close(writer, writer_task).await;
+    close(reader, reader_task).await;
 }
