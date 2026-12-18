@@ -242,6 +242,9 @@ impl Store {
             return error;
         }
         let arity_error = match cmd {
+            b"ZINCRBY" if a.len() != 3 => {
+                Some("ERR wrong number of arguments for 'zincrby' command")
+            }
             b"ZADD" if a.len() < 3 => Some("ERR wrong number of arguments for 'zadd' command"),
             b"ZCARD" if a.len() != 1 => Some("ERR wrong number of arguments for 'zcard' command"),
             b"ZRANGE" if a.len() < 3 => Some("ERR wrong number of arguments for 'zrange' command"),
@@ -259,6 +262,9 @@ impl Store {
         };
         if let Some(error) = arity_error {
             return Error(error);
+        }
+        if cmd == b"ZINCRBY" && crate::sorted_set::score(a[1]).is_none() {
+            return Error("ERR value is not a valid float");
         }
         if cmd == b"SCAN" {
             let Some(raw_cursor) = a.first() else {
@@ -352,6 +358,7 @@ impl Store {
         if matches!(
             cmd,
             b"ZADD"
+                | b"ZINCRBY"
                 | b"ZCARD"
                 | b"ZRANGE"
                 | b"ZREM"

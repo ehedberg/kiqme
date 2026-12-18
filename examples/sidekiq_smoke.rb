@@ -86,8 +86,20 @@ begin
   abort "Scheduled search failed" unless matches.size == 1 && matches.first.jid == future_jid && matches.first.score > Time.now.to_f
   entry = Sidekiq::ScheduledSet.new.find_job(future_jid)
   abort "Future job missing from API" unless entry
-  entry.add_to_queue
+  original = entry.score
+  later = Time.at(original + 1800)
+  entry.reschedule(later)
+  rescheduled = Sidekiq::ScheduledSet.new.find_job(future_jid)
+  abort "Rescheduled job changed" unless rescheduled && rescheduled.jid == future_jid && rescheduled.args == ["future"] && (rescheduled.score - later.to_f).abs < 0.001
+  abort "Reschedule duplicated job" unless Sidekiq::ScheduledSet.new.scan(future_jid).to_a.size == 1
+  rescheduled.reschedule(Time.now - 1)
+  enqueuer.enqueue_jobs(["schedule"])
   check_fetch.call(future_jid, "future")
+  abort "Promoted job still scheduled" if Sidekiq::ScheduledSet.new.find_job(future_jid)
+  puts "ZINCRBY verified: rescheduled later, moved due, promoted and fetched the same job"
+  manual_jid = schedule.call("manual", false)
+  Sidekiq::ScheduledSet.new.find_job(manual_jid).add_to_queue
+  check_fetch.call(manual_jid, "manual")
 
   Sidekiq::DeadSet.new.kill(scheduled_members.first, notify_failure: false)
   config.redis do |conn|

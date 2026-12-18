@@ -10,9 +10,9 @@ NOSCRIPT reload/retry, while leaving a future job scheduled. Full worker
 boot and full retry/dead-job flows remain unverified or unsupported.
 The smoke test also verifies transactional pagination, scheduled-job removal,
 dead-job trimming and queue clearing through Sidekiq's API.
-Eric reported 782 runs, 5430 assertions, 0 failures, 51 errors and 2 skips
-after SSCAN (original baseline: 30 failures / 258 errors). The full
-Sidekiq suite has not been rerun for the SCAN/HSCAN/ZSCAN milestone. The smoke test now
+Eric reported 782 runs, 5508 assertions, 0 failures, 25 errors and 2 skips
+after SCAN/HSCAN/ZSCAN (original baseline: 30 failures / 258 errors). The full
+Sidekiq suite has not been rerun for the ZINCRBY milestone. The smoke test now
 also publishes real launcher heartbeats, looks up the process, decodes worker
 state and verifies idle cleanup, without starting worker or poller threads.
 It now also exercises ProcessSet and WorkSet enumeration, worker lookup/counts
@@ -37,7 +37,7 @@ cargo test --test resp -- --ignored
 cargo run
 ```
 
-The regular suite now has 43 passing tests and one ignored TCP test.
+The regular suite now has 48 passing tests and one ignored TCP test.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
@@ -46,7 +46,7 @@ redis-cli -p 6380 -3 PING
 ruby -I../sidekiq/lib examples/sidekiq_smoke.rb
 ```
 
-Expect PONG, four `Fetched` lines, a promotion/NOSCRIPT verification message
+Expect PONG, five `Fetched` lines, a promotion/NOSCRIPT verification message
 and transaction/hash/SSCAN verification messages. The script uses a unique queue,
 cleans up its own jobs, queue and process/worker hashes and registration,
 and accepts a REDIS_URL override. Use a
@@ -115,8 +115,8 @@ range/pop operations sort by score and member bytes under the database lock.
 This is O(n log n) per query/pop with O(n) temporary storage, suitable for
 compatibility development rather than a production scheduler. Empty sets
 remove their keys; updates preserve expiry. RESP2 scored replies are flat;
-RESP3 uses nested pairs with doubles. ZINCRBY, ZSCAN, BYLEX and ZADD
-INCR/GT/LT remain unsupported.
+RESP3 uses nested pairs with doubles. BYLEX and ZADD INCR/GT/LT remain
+unsupported; ZSCAN and ZINCRBY are described below.
 
 Validation compared 618 command replies with local Redis across RESP2/3,
 including binary ties, updates, reverse/exclusive ranges, removal, empty
@@ -264,7 +264,26 @@ RESP2/3. The Ruby smoke passed key enumeration via SCAN TYPE hash, worker-hash
 enumeration via HSCAN, ScheduledSet#scan and #find_job via ZSCAN, alongside
 all previous milestones. Full Sidekiq suite and full worker boot are unverified.
 
-Next steps: use remaining Sidekiq suite errors to prioritize additional
-sorted-set forms, metrics or INFO.
+**ZINCRBY milestone implemented.** ZINCRBY validates one key, increment and
+member, parses the increment before type lookup, then creates/updates the
+member under the database lock. It returns the resulting double (bulk score
+in RESP2, double in RESP3). Fractional/negative increments and infinities are
+supported. Finite overflow to infinity is valid; NaN input or a NaN result
+is rejected without mutation. Input overflow/underflow to infinity/zero is
+invalid. Stored zero is normalized, while a newly created member's returned
+negative zero is preserved. Updates retain expiry and do not change cardinality.
+The shared sorted-set float parser accepts decimal/infinity spellings;
+hexadecimal floats accepted by Redis's C parser remain unsupported.
+
+Five wire tests cover creation/reordering, binary members, invalid values,
+infinity/NaN, response versions, transactions, expiry/database isolation and
+concurrent increments. A local comparison matched 266 ZINCRBY-related replies
+with Redis across RESP2/3. The Ruby smoke calls SortedEntry#reschedule to move
+one job later and then due, reloads it to verify score/JID/arguments and lack
+of duplicates, then promotes and fetches it through Sidekiq. A separate manual
+job retains add_to_queue transaction coverage. All prior smoke checks pass.
+
+Next steps: group the remaining Sidekiq errors; metrics BITFIELD/BITFIELD_RO
+or INFO/full worker boot are likely candidates.
 Check the actual worker startup path before prioritizing them. The current
 HELLO reports kiqme's own version. Redis version checks may need attention.
