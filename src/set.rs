@@ -68,3 +68,45 @@ impl Set {
         Array(vec![Owned(next.to_string().into_bytes()), Array(members)])
     }
 }
+
+pub(crate) enum Read<'a> {
+    Members,
+    Len,
+    Contains(&'a [u8]),
+}
+pub(crate) enum Write<'a> {
+    Add(&'a [&'a [u8]]),
+    Remove(&'a [&'a [u8]]),
+}
+pub(crate) fn parse<'a>(
+    cmd: &[u8],
+    a: &'a [&'a [u8]],
+) -> crate::command::Parsed<'a, crate::command::Access<Read<'a>, Write<'a>>> {
+    use crate::command::Access;
+    let operation = match (cmd, a.len()) {
+        (b"SMEMBERS", 1) => Access::Read(Read::Members),
+        (b"SCARD", 1) => Access::Read(Read::Len),
+        (b"SISMEMBER", 2) => Access::Read(Read::Contains(a[1])),
+        (b"SADD", 2..) => Access::Write(Write::Add(&a[1..])),
+        (b"SREM", 2..) => Access::Write(Write::Remove(&a[1..])),
+        _ => return None,
+    };
+    Some(Ok((a[0], operation)))
+}
+impl Read<'_> {
+    pub(crate) fn execute(self, set: &Set) -> Reply<'static> {
+        match self {
+            Self::Members => Reply::Set(set.iter().cloned().map(Owned).collect()),
+            Self::Len => Integer(set.len() as i64),
+            Self::Contains(value) => Integer(set.contains(value) as i64),
+        }
+    }
+}
+impl Write<'_> {
+    pub(crate) fn execute(self, set: &mut Set) -> Reply<'static> {
+        Integer(match self {
+            Self::Add(values) => values.iter().filter(|v| set.insert(v)).count(),
+            Self::Remove(values) => values.iter().filter(|v| set.remove(v)).count(),
+        } as i64)
+    }
+}

@@ -1,4 +1,7 @@
+mod families;
+mod keyspace;
 use crate::resp::Reply::{self, *};
+use keyspace::{Keyspace, Mutation};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
@@ -67,21 +70,7 @@ const WRONG: Reply = Error("WRONGTYPE Operation against a key holding the wrong 
 const NUMBER: Reply = Error("ERR value is not an integer or out of range");
 const SYNTAX: Reply = Error("ERR syntax error");
 const OK: Reply = Simple("OK");
-fn number(b: &[u8]) -> Option<i64> {
-    let n = std::str::from_utf8(b).ok()?.parse::<i64>().ok()?;
-    (n.to_string().as_bytes() == b).then_some(n)
-}
-fn deadline(now: SystemTime, n: i64, ms: bool) -> Option<SystemTime> {
-    let n = n.try_into().ok()?;
-    now.checked_add(if ms {
-        Duration::from_millis(n)
-    } else {
-        Duration::from_secs(n)
-    })
-}
-fn index(i: i64, len: usize) -> i64 {
-    if i < 0 { len as i64 + i } else { i }
-}
+use crate::command::integer as number;
 // Only constructed while the store's execution gate is held. This lets EXEC
 // reuse ordinary dispatch without reacquiring the gate for each queued command.
 pub(crate) struct Commands<'a> {
@@ -127,121 +116,40 @@ impl Commands<'_> {
         }
     }
 
-    fn capture(&self, db: usize, cmd: &[u8], a: &[&[u8]]) {
-        if !self.store.is_persistent() || cmd == b"SCRIPT" {
+    fn record(&self, db: usize, key: &[u8], map: &mut HashMap<Data, Entry>, mutation: Mutation) {
+        if !self.store.is_persistent() {
             return;
         }
-        let read_only = matches!(
-            cmd,
-            b"INFO"
-                | b"SCAN"
-                | b"TYPE"
-                | b"TTL"
-                | b"PTTL"
-                | b"GET"
-                | b"MGET"
-                | b"EXISTS"
-                | b"LLEN"
-                | b"LINDEX"
-                | b"LRANGE"
-                | b"SMEMBERS"
-                | b"SCARD"
-                | b"SISMEMBER"
-                | b"ZCARD"
-                | b"ZRANGE"
-                | b"SSCAN"
-                | b"HSCAN"
-                | b"ZSCAN"
-                | b"HGET"
-                | b"HMGET"
-                | b"HGETALL"
-                | b"HLEN"
-                | b"HEXISTS"
-                | b"HKEYS"
-                | b"HVALS"
-                | b"BITFIELD_RO"
-        );
-        let dbs: Vec<_> = if cmd == b"INFO" {
-            (0..16).collect()
-        } else {
-            vec![db]
-        };
-        for db in dbs {
-            let mut map = self.store.0.databases[db].keys.lock().unwrap();
-            let keys: Vec<&[u8]> = match cmd {
-                b"INFO" | b"SCAN" | b"FLUSHDB" => map.keys().map(Vec::as_slice).collect(),
-                b"DEL" | b"UNLINK" | b"EXISTS" | b"MGET" => a.to_vec(),
-                b"MSET" => a.iter().step_by(2).copied().collect(),
-                b"EVALSHA" => a.get(2).copied().into_iter().collect(),
-                b"BRPOP" => a
-                    .get(..a.len().saturating_sub(1))
-                    .unwrap_or_default()
-                    .to_vec(),
-                _ => a.first().copied().into_iter().collect(),
-            };
-            let keys: Vec<_> = keys.into_iter().map(<[u8]>::to_vec).collect();
-            let mut journal = self.journal.borrow_mut();
-            for key in keys {
-                let journal_key = (db, key);
-                let key = journal_key.1.as_slice();
-                if read_only && map.get(key).is_none_or(|entry| entry.live(self.now.get())) {
-                    continue;
-                }
-                let metadata_only = cmd == b"PERSIST"
-                    || matches!(cmd, b"EXPIRE" | b"PEXPIRE")
-                        && a.get(1).and_then(|v| number(v)).is_none_or(|n| n > 0);
-                let incremental = metadata_only
-                    || matches!(
-                        cmd,
-                        b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"BRPOP" | b"LREM"
-                    );
-                if let Some(before) = journal.get_mut(&journal_key) {
-                    if let Before::List { delta, .. } = before {
-                        if !incremental
-                            || map
-                                .get(key)
-                                .is_some_and(|entry| !entry.live(self.now.get()))
-                        {
-                            // Whole-key operations need the original full value. Pay
-                            // that cost only here, folding earlier element edits back.
-                            let original = before.restore(map.get(key).cloned());
-                            if let Some(Entry {
-                                value: Value::List(list),
-                                ..
-                            }) = map.get_mut(key)
-                            {
-                                list.1 = None;
-                            }
-                            *before = Before::Full(original);
-                        } else if matches!(cmd, b"LPUSH" | b"RPUSH")
-                            && a.len() >= 2
-                            && !map.contains_key(key)
-                        {
-                            // Last pop removed the key; keep the same record journal
-                            // when a later push reuses its positions.
-                            let list = crate::list::List(Default::default(), Some(delta.clone()));
-                            map.insert(key.to_vec(), Entry::new(Value::List(list)));
-                        }
-                    }
-                    continue;
-                }
-                let before = if incremental
-                    && let Some(entry) = map.get_mut(key)
-                    && entry.live(self.now.get())
-                    && let Value::List(list) = &mut entry.value
+        let journal_key = (db, key.to_vec());
+        let mut journal = self.journal.borrow_mut();
+        if let Some(before) = journal.get_mut(&journal_key) {
+            if matches!(before, Before::List { .. }) && matches!(mutation, Mutation::Full) {
+                let original = before.restore(map.get(key).cloned());
+                if let Some(Entry {
+                    value: Value::List(list),
+                    ..
+                }) = map.get_mut(key)
                 {
-                    let delta = Arc::new(Mutex::new(crate::list::Delta::default()));
-                    list.1 = Some(delta.clone());
-                    Before::List {
-                        expires: entry.expires,
-                        delta,
-                    }
-                } else {
-                    Before::Full(map.get(key).cloned())
-                };
-                journal.insert(journal_key, before);
+                    list.1 = None;
+                }
+                *before = Before::Full(original);
             }
+            return;
         }
+        let before = if !matches!(mutation, Mutation::Full)
+            && let Some(entry) = map.get_mut(key)
+            && let Value::List(list) = &mut entry.value
+        {
+            let delta = Arc::new(Mutex::new(crate::list::Delta::default()));
+            list.1 = Some(delta.clone());
+            Before::List {
+                expires: entry.expires,
+                delta,
+            }
+        } else {
+            Before::Full(map.get(key).cloned())
+        };
+        journal.insert(journal_key, before);
     }
     fn rollback(&self) {
         for ((db, key), before) in self.journal.borrow().iter() {
@@ -300,8 +208,7 @@ impl Commands<'_> {
     }
 
     pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
-        self.capture(db, cmd, a);
-        self.store.execute(db, cmd, a, self.now.get())
+        self.store.execute(db, cmd, a, self)
     }
 }
 impl Store {
@@ -309,12 +216,14 @@ impl Store {
         self.0.info.connect()
     }
 
-    fn info(&self, sections: &[&[u8]], now: SystemTime) -> Reply<'static> {
+    fn info(&self, sections: &[&[u8]], commands: &Commands<'_>) -> Reply<'static> {
+        let now = commands.now.get();
         let mut payload = 0;
         let mut keyspace = String::new();
         for (i, db) in self.0.databases.iter().enumerate() {
-            let mut keys = db.keys.lock().unwrap();
-            keys.retain(|_, e| e.live(now));
+            let mut raw = db.keys.lock().unwrap();
+            let mut keys = Keyspace::new(&mut raw, commands, i);
+            keys.purge();
             let mut expires = 0;
             let mut ttl = 0u128;
             for (key, entry) in keys.iter() {
@@ -418,12 +327,9 @@ impl Store {
 
     pub fn purge(&self) -> io::Result<()> {
         self.with_commands(false, |commands| {
-            commands.capture(0, b"INFO", &[]);
-            for db in self.0.databases.iter() {
-                db.keys
-                    .lock()
-                    .unwrap()
-                    .retain(|_, entry| entry.live(commands.now.get()));
+            for (db, database) in self.0.databases.iter().enumerate() {
+                let mut raw = database.keys.lock().unwrap();
+                Keyspace::new(&mut raw, commands, db).purge();
             }
             Ok(())
         })
@@ -468,9 +374,15 @@ impl Store {
         }
     }
 
-    fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]], now: SystemTime) -> Reply<'static> {
+    fn execute(
+        &self,
+        db: usize,
+        cmd: &[u8],
+        a: &[&[u8]],
+        commands: &Commands<'_>,
+    ) -> Reply<'static> {
         if cmd == b"INFO" {
-            return self.info(a, now);
+            return self.info(a, commands);
         }
         if cmd == b"SCRIPT" {
             return self.0.scripts.execute(a);
@@ -498,20 +410,22 @@ impl Store {
                     "ERR Sidekiq scheduler script requires one key and one score argument",
                 );
             }
-            let db = &self.0.databases[db];
-            let mut map = db.keys.lock().unwrap();
+            let database = &self.0.databases[db];
+            let mut raw = database.keys.lock().unwrap();
+            let mut map = Keyspace::new(&mut raw, commands, db);
+            let db = database;
             // Reuse the command behavior, including expiry, bounds and errors,
             // while holding one lock across both operations. Never await here.
             return match Self::locked(
                 db,
                 &mut map,
-                now,
+                commands.now.get(),
                 b"ZRANGE",
                 &[a[2], b"-inf", a[3], b"BYSCORE", b"LIMIT", b"0", b"1"],
             ) {
                 Array(mut rows) => match rows.pop() {
                     Some(Owned(member)) => {
-                        Self::locked(db, &mut map, now, b"ZREM", &[a[2], &member]);
+                        Self::locked(db, &mut map, commands.now.get(), b"ZREM", &[a[2], &member]);
                         Owned(member)
                     }
                     None => Null,
@@ -520,8 +434,11 @@ impl Store {
                 error => error,
             };
         }
-        let db = &self.0.databases[db];
-        let mut map = db.keys.lock().unwrap();
+        let database = &self.0.databases[db];
+        let mut raw = database.keys.lock().unwrap();
+        let mut map = Keyspace::new(&mut raw, commands, db);
+        let db = database;
+        let now = commands.now.get();
         if cmd == b"BRPOP" {
             let Some((timeout, keys)) = a.split_last().filter(|(_, keys)| !keys.is_empty()) else {
                 return SYNTAX;
@@ -537,7 +454,7 @@ impl Store {
             for &key in keys {
                 match Self::locked(db, &mut map, now, b"RPOP", &[key]) {
                     Null => (),
-                    Error(e) => return Error(e),
+                    error if error.is_error() => return error,
                     job => return Array(vec![Owned(key.to_vec()), job]),
                 }
             }
@@ -548,423 +465,59 @@ impl Store {
 
     fn locked(
         db: &Database,
-        map: &mut HashMap<Data, Entry>,
+        map: &mut Keyspace<'_, '_>,
         now: SystemTime,
         cmd: &[u8],
         a: &[&[u8]],
     ) -> Reply<'static> {
+        macro_rules! parsed {
+            ($parse:expr,$method:ident) => {
+                if let Some(operation) = $parse {
+                    return match operation {
+                        Ok((key, operation)) => map.$method(key, operation),
+                        Err(error) => error,
+                    };
+                }
+            };
+        }
         if cmd == b"FLUSHDB" && a.is_empty() {
             map.clear();
             return OK;
         }
-        let bitfield = if matches!(cmd, b"BITFIELD" | b"BITFIELD_RO") {
-            if a.is_empty() {
-                return Error(if cmd == b"BITFIELD" {
-                    "ERR wrong number of arguments for 'bitfield' command"
-                } else {
-                    "ERR wrong number of arguments for 'bitfield_ro' command"
-                });
-            }
-            match crate::bitfield::Bitfield::parse(&a[1..], cmd == b"BITFIELD_RO") {
-                Ok(ops) => Some(ops),
-                Err(error) => return error,
-            }
-        } else {
-            None
-        };
-        let hash = crate::hash::arity(cmd, a.len() + 1);
-        if let Some(error) = crate::hash::input_error(cmd, a) {
-            return error;
+        if let Some(operation) = crate::keys::Op::parse(cmd, a) {
+            return match operation {
+                Ok(op) => map.keys(op, now),
+                Err(error) => error,
+            };
         }
-        let arity_error = match cmd {
-            b"ZINCRBY" if a.len() != 3 => {
-                Some("ERR wrong number of arguments for 'zincrby' command")
-            }
-            b"ZADD" if a.len() < 3 => Some("ERR wrong number of arguments for 'zadd' command"),
-            b"ZCARD" if a.len() != 1 => Some("ERR wrong number of arguments for 'zcard' command"),
-            b"ZRANGE" if a.len() < 3 => Some("ERR wrong number of arguments for 'zrange' command"),
-            b"ZREM" if a.len() < 2 => Some("ERR wrong number of arguments for 'zrem' command"),
-            b"ZPOPMIN" if a.is_empty() || a.len() > 2 => {
-                Some("ERR wrong number of arguments for 'zpopmin' command")
-            }
-            b"ZREMRANGEBYRANK" if a.len() != 3 => {
-                Some("ERR wrong number of arguments for 'zremrangebyrank' command")
-            }
-            b"ZREMRANGEBYSCORE" if a.len() != 3 => {
-                Some("ERR wrong number of arguments for 'zremrangebyscore' command")
-            }
-            _ => None,
-        };
-        if let Some(error) = arity_error {
-            return Error(error);
+        if let Some(operation) = crate::strings::Op::parse(cmd, a, now) {
+            return match operation {
+                Ok(op) => map.strings(op),
+                Err(error) => error,
+            };
         }
-        if cmd == b"ZINCRBY" && crate::sorted_set::score(a[1]).is_none() {
-            return Error("ERR value is not a valid float");
+        if let Some(operation) = crate::list::parse(cmd, a) {
+            return match operation {
+                Ok((key, op)) => map.lists(key, op, db),
+                Err(error) => error,
+            };
+        }
+        parsed!(crate::set::parse(cmd, a), set);
+        parsed!(crate::hash::parse(cmd, a), hash);
+        parsed!(crate::sorted_set::parse(cmd, a), sorted_set);
+        if matches!(cmd, b"BITFIELD" | b"BITFIELD_RO") {
+            return map.bitfield(cmd, a);
         }
         if cmd == b"SCAN" {
-            let Some(raw_cursor) = a.first() else {
-                return Error("ERR wrong number of arguments for 'scan' command");
-            };
-            let scan = match crate::scan::cursor(raw_cursor)
-                .and_then(|c| crate::scan::Scan::parse_options(c, &a[1..], true))
-            {
-                Ok(scan) => scan,
-                Err(error) => return error,
-            };
-            map.retain(|_, e| e.live(now));
-            return scan.page(map.iter().map(|(k, e)| (k.as_slice(), e)), |key, entry| {
-                if scan
-                    .key_type
-                    .is_none_or(|t| t.eq_ignore_ascii_case(entry.value.kind().as_bytes()))
-                {
-                    vec![Owned(key.to_vec())]
-                } else {
-                    vec![]
-                }
-            });
+            return map.scan(a);
         }
-        let scan = if matches!(cmd, b"SSCAN" | b"HSCAN" | b"ZSCAN") {
-            if a.len() < 2 {
-                return match cmd {
-                    b"SSCAN" => Error("ERR wrong number of arguments for 'sscan' command"),
-                    b"HSCAN" => Error("ERR wrong number of arguments for 'hscan' command"),
-                    _ => Error("ERR wrong number of arguments for 'zscan' command"),
-                };
-            }
-            match crate::scan::cursor(a[1]) {
-                Ok(cursor) => Some(cursor),
-                Err(error) => return error,
-            }
+        if matches!(cmd, b"SSCAN" | b"HSCAN" | b"ZSCAN") {
+            return map.scan_collection(cmd, a);
+        }
+        if a.is_empty() {
+            SYNTAX
         } else {
-            None
-        };
-        let Some(&k) = a.first() else {
-            return SYNTAX;
-        };
-        let mut expire = |key: &[u8]| {
-            if map.get(key).is_some_and(|e| !e.live(now)) {
-                map.remove(key);
-            }
-        };
-        if matches!(cmd, b"DEL" | b"UNLINK" | b"EXISTS" | b"MGET") {
-            for key in a {
-                expire(key);
-            }
-        } else {
-            expire(k);
-        }
-        if let Some(bitfield) = bitfield {
-            let mut empty = Entry::new(Value::String(vec![]));
-            let entry = map.get_mut(k).unwrap_or(&mut empty);
-            let Value::String(data) = &mut entry.value else {
-                return WRONG;
-            };
-            let reply = bitfield.execute(data);
-            if bitfield.writes() && !matches!(reply, Error(_)) && !map.contains_key(k) {
-                map.insert(k.to_vec(), empty);
-            }
-            return reply;
-        }
-        if let Some(cursor) = scan {
-            let Some(entry) = map.get(k) else {
-                return crate::scan::Scan::empty_reply();
-            };
-            if !matches!(
-                (cmd, &entry.value),
-                (b"SSCAN", Value::Set(_))
-                    | (b"HSCAN", Value::Hash(_))
-                    | (b"ZSCAN", Value::SortedSet(_))
-            ) {
-                return WRONG;
-            }
-            let scan = match crate::scan::Scan::parse(cursor, &a[2..]) {
-                Ok(scan) => scan,
-                Err(error) => return error,
-            };
-            return match &entry.value {
-                Value::Set(set) => set.scan(&scan),
-                Value::Hash(hash) => hash.scan(&scan),
-                Value::SortedSet(set) => set.scan(&scan),
-                _ => unreachable!(),
-            };
-        }
-        if hash == Some(true) {
-            let mut empty = Entry::new(Value::Hash(Default::default()));
-            let entry = map.get_mut(k).unwrap_or(&mut empty);
-            let Value::Hash(fields) = &mut entry.value else {
-                return WRONG;
-            };
-            let reply = fields.execute(cmd, &a[1..]);
-            if fields.is_empty() {
-                map.remove(k);
-            } else if !map.contains_key(k) {
-                map.insert(k.to_vec(), empty);
-            }
-            return reply;
-        }
-        if matches!(
-            cmd,
-            b"ZADD"
-                | b"ZINCRBY"
-                | b"ZCARD"
-                | b"ZRANGE"
-                | b"ZREM"
-                | b"ZPOPMIN"
-                | b"ZREMRANGEBYRANK"
-                | b"ZREMRANGEBYSCORE"
-        ) {
-            let mut empty = Entry::new(Value::SortedSet(Default::default()));
-            let entry = map.get_mut(k).unwrap_or(&mut empty);
-            let Value::SortedSet(set) = &mut entry.value else {
-                return WRONG;
-            };
-            let reply = set.execute(cmd, &a[1..]);
-            if set.is_empty() {
-                map.remove(k);
-            } else if !map.contains_key(k) {
-                map.insert(k.to_vec(), empty);
-            }
-            return reply;
-        }
-        if matches!(cmd, b"EXPIRE" | b"PEXPIRE") && a.len() > 3 {
-            if a[2..].iter().any(|o| o.eq_ignore_ascii_case(b"NX"))
-                && a[2..].iter().any(|o| {
-                    o.eq_ignore_ascii_case(b"XX")
-                        || o.eq_ignore_ascii_case(b"GT")
-                        || o.eq_ignore_ascii_case(b"LT")
-                })
-            {
-                return Error(
-                    "ERR NX and XX, GT or LT options at the same time are not compatible",
-                );
-            }
-            return SYNTAX;
-        }
-        match (cmd, a.len()) {
-            (b"DEL" | b"UNLINK", _) => {
-                Integer(a.iter().filter(|&&key| map.remove(key).is_some()).count() as i64)
-            }
-            (b"EXISTS", _) => {
-                Integer(a.iter().filter(|&&key| map.contains_key(key)).count() as i64)
-            }
-            (b"TYPE", 1) => Simple(map.get(k).map_or("none", |e| e.value.kind())),
-            (b"TTL" | b"PTTL", 1) => match map.get(k) {
-                None => Integer(-2),
-                Some(e) => Integer(e.expires.map_or(-1, |t| {
-                    let ms = t.duration_since(now).unwrap_or_default().as_millis();
-                    let n = if cmd == b"TTL" { (ms + 500) / 1000 } else { ms };
-                    n.min(i64::MAX as u128) as i64
-                })),
-            },
-            (b"PERSIST", 1) => {
-                Integer(map.get_mut(k).and_then(|e| e.expires.take()).is_some() as i64)
-            }
-            (b"EXPIRE" | b"PEXPIRE", 2 | 3) => {
-                let Some(n) = number(a[1]) else {
-                    return NUMBER;
-                };
-                let option = a.get(2).map(|s| s.to_ascii_uppercase());
-                let Some(e) = map.get_mut(k) else {
-                    return Integer(0);
-                };
-                match option.as_deref() {
-                    Some(b"NX") if e.expires.is_some() => return Integer(0),
-                    Some(b"XX") if e.expires.is_none() => return Integer(0),
-                    None | Some(b"NX" | b"XX") => (),
-                    _ => return SYNTAX,
-                }
-                if n <= 0 {
-                    map.remove(k);
-                } else {
-                    let Some(t) = deadline(now, n, cmd == b"PEXPIRE") else {
-                        return NUMBER;
-                    };
-                    e.expires = Some(t);
-                }
-                Integer(1)
-            }
-            (b"SET", 2..) => {
-                let mut opts = a[2..].iter();
-                let mut condition = None;
-                let mut expires = None;
-                while let Some(o) = opts.next() {
-                    match o.to_ascii_uppercase().as_slice() {
-                        b"NX" | b"XX" if condition.is_none() => {
-                            condition = Some(o.eq_ignore_ascii_case(b"XX"))
-                        }
-                        b"EX" | b"PX" if expires.is_none() => {
-                            let Some(t) = opts
-                                .next()
-                                .and_then(|v| number(v))
-                                .filter(|&n| n > 0)
-                                .and_then(|n| deadline(now, n, o.eq_ignore_ascii_case(b"PX")))
-                            else {
-                                return Error("ERR invalid expire time in set");
-                            };
-                            expires = Some(t);
-                        }
-                        _ => return SYNTAX,
-                    }
-                }
-                if condition.is_some_and(|exists| exists != map.contains_key(k)) {
-                    return Null;
-                }
-                map.insert(
-                    k.to_vec(),
-                    Entry {
-                        value: Value::String(a[1].to_vec()),
-                        expires,
-                    },
-                );
-                OK
-            }
-            (b"MSET", n) if n % 2 != 0 => Error("ERR wrong number of arguments for 'mset' command"),
-            (b"MSET", _) => {
-                for pair in a.as_chunks::<2>().0 {
-                    map.insert(
-                        pair[0].to_vec(),
-                        Entry::new(Value::String(pair[1].to_vec())),
-                    );
-                }
-                OK
-            }
-            (b"GET", 1) | (b"MGET", _) => {
-                let get = |key: &[u8]| match map.get(key).map(|e| &e.value) {
-                    Some(Value::String(v)) => Owned(v.clone()),
-                    Some(_) if cmd == b"GET" => WRONG,
-                    _ => Null,
-                };
-                if cmd == b"GET" {
-                    get(k)
-                } else {
-                    Array(a.iter().map(|key| get(key)).collect())
-                }
-            }
-            (b"INCR", 1) | (b"INCRBY", 2) => {
-                let Some(delta) = a.get(1).map_or(Some(1), |v| number(v)) else {
-                    return NUMBER;
-                };
-                let e = map
-                    .entry(k.to_vec())
-                    .or_insert_with(|| Entry::new(Value::String(vec![b'0'])));
-                let Value::String(v) = &mut e.value else {
-                    return WRONG;
-                };
-                let Some(n) = number(v).and_then(|i| i.checked_add(delta)) else {
-                    return NUMBER;
-                };
-                *v = n.to_string().into_bytes();
-                Integer(n)
-            }
-            (b"SADD", 2..) => {
-                let e = map
-                    .entry(k.to_vec())
-                    .or_insert_with(|| Entry::new(Value::Set(Default::default())));
-                let Value::Set(s) = &mut e.value else {
-                    return WRONG;
-                };
-                let old = s.len();
-                for member in &a[1..] {
-                    s.insert(member);
-                }
-                Integer((s.len() - old) as i64)
-            }
-            (b"SMEMBERS" | b"SCARD", 1) | (b"SISMEMBER", 2) | (b"SREM", 2..) => {
-                let Some(e) = map.get_mut(k) else {
-                    return if cmd == b"SMEMBERS" {
-                        Set(vec![])
-                    } else {
-                        Integer(0)
-                    };
-                };
-                let Value::Set(s) = &mut e.value else {
-                    return WRONG;
-                };
-                match cmd {
-                    b"SCARD" => Integer(s.len() as i64),
-                    b"SMEMBERS" => Set(s.iter().cloned().map(Owned).collect()),
-                    b"SISMEMBER" => Integer(s.contains(a[1]) as i64),
-                    _ => {
-                        let count = a[1..].iter().filter(|&&v| s.remove(v)).count();
-                        if s.is_empty() {
-                            map.remove(k);
-                        }
-                        Integer(count as i64)
-                    }
-                }
-            }
-            (b"LPUSH" | b"RPUSH", 2..) => {
-                let e = map
-                    .entry(k.to_vec())
-                    .or_insert_with(|| Entry::new(Value::List(Default::default())));
-                let Value::List(q) = &mut e.value else {
-                    return WRONG;
-                };
-                for v in &a[1..] {
-                    if cmd == b"LPUSH" {
-                        q.push_front(v.to_vec());
-                    } else {
-                        q.push_back(v.to_vec());
-                    }
-                }
-                db.changed.notify_waiters();
-                Integer(q.len() as i64)
-            }
-            (b"LLEN" | b"LPOP" | b"RPOP", 1) | (b"LINDEX", 2) | (b"LRANGE" | b"LREM", 3) => {
-                let mut empty = Entry::new(Value::List(Default::default()));
-                let e = map.get_mut(k).unwrap_or(&mut empty);
-                let Value::List(q) = &mut e.value else {
-                    return WRONG;
-                };
-                let len = q.len();
-                let Some(n) = a.get(1).map_or(Some(0), |v| number(v)) else {
-                    return NUMBER;
-                };
-                let result = match cmd {
-                    b"LLEN" => Integer(len as i64),
-                    b"LINDEX" => q.get(index(n, len) as usize).cloned().map_or(Null, Owned),
-                    b"LRANGE" => {
-                        let Some(end) = number(a[2]) else {
-                            return NUMBER;
-                        };
-                        let start = index(n, len).max(0) as usize;
-                        let stop = index(end, len).saturating_add(1).clamp(0, len as i64) as usize;
-                        Array(
-                            q.iter()
-                                .skip(start)
-                                .take(stop.saturating_sub(start))
-                                .cloned()
-                                .map(Owned)
-                                .collect(),
-                        )
-                    }
-                    b"LREM" => {
-                        let mut left = if n == 0 { u64::MAX } else { n.unsigned_abs() };
-                        if n < 0 {
-                            q.reverse();
-                        }
-                        q.retain(|v| {
-                            if left > 0 && v == a[2] {
-                                left -= 1;
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                        if n < 0 {
-                            q.reverse();
-                        }
-                        Integer((len - q.len()) as i64)
-                    }
-                    b"LPOP" => q.pop_front().map_or(Null, Owned),
-                    _ => q.pop_back().map_or(Null, Owned),
-                };
-                if q.is_empty() {
-                    map.remove(k);
-                }
-                result
-            }
-            _ => Error("ERR unknown command or wrong number of arguments"),
+            Error("ERR unknown command or wrong number of arguments")
         }
     }
 }

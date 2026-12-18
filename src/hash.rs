@@ -46,10 +46,7 @@ pub(crate) fn input_error(cmd: &[u8], a: &[&[u8]]) -> Option<Reply<'static>> {
     }
     None
 }
-fn integer(b: &[u8]) -> Option<i64> {
-    let n = std::str::from_utf8(b).ok()?.parse::<i64>().ok()?;
-    (n.to_string().as_bytes() == b).then_some(n)
-}
+use crate::command::integer;
 impl Hash {
     pub(crate) fn payload_bytes(&self) -> usize {
         self.0.iter().map(|(k, v)| k.len() + v.len()).sum()
@@ -64,60 +61,112 @@ impl Hash {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-    // Command arity and field/value pairing have already been validated.
-    pub(crate) fn execute(&mut self, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
-        match cmd {
-            b"HSET" | b"HMSET" => {
-                let mut added = 0;
-                for [field, value] in a.as_chunks::<2>().0 {
-                    added += i64::from(self.0.insert(field.to_vec(), value.to_vec()).is_none());
-                }
-                if cmd == b"HMSET" {
-                    Simple("OK")
-                } else {
-                    Integer(added)
-                }
-            }
-            b"HSETNX" => {
-                use std::collections::btree_map::Entry;
-                match self.0.entry(a[0].to_vec()) {
-                    Entry::Occupied(_) => Integer(0),
-                    Entry::Vacant(e) => {
-                        e.insert(a[1].to_vec());
-                        Integer(1)
-                    }
-                }
-            }
-            b"HGET" => self.0.get(a[0]).cloned().map_or(Null, Owned),
-            b"HMGET" => Array(
-                a.iter()
-                    .map(|f| self.0.get(*f).cloned().map_or(Null, Owned))
+}
+
+pub(crate) enum Read<'a> {
+    Get(&'a [u8]),
+    GetMany(&'a [&'a [u8]]),
+    All,
+    Len,
+    Exists(&'a [u8]),
+    Keys,
+    Values,
+}
+pub(crate) enum Write<'a> {
+    Set { pairs: &'a [&'a [u8]], legacy: bool },
+    SetNx(&'a [u8], &'a [u8]),
+    Delete(&'a [&'a [u8]]),
+    Increment { field: &'a [u8], delta: i64 },
+}
+pub(crate) fn parse<'a>(
+    cmd: &[u8],
+    a: &'a [&'a [u8]],
+) -> crate::command::Parsed<'a, crate::command::Access<Read<'a>, Write<'a>>> {
+    use crate::command::Access;
+    arity(cmd, a.len() + 1)?;
+    if let Some(error) = input_error(cmd, a) {
+        return Some(Err(error));
+    }
+    let op = match cmd {
+        b"HSET" | b"HMSET" => Access::Write(Write::Set {
+            pairs: &a[1..],
+            legacy: cmd == b"HMSET",
+        }),
+        b"HSETNX" => Access::Write(Write::SetNx(a[1], a[2])),
+        b"HDEL" => Access::Write(Write::Delete(&a[1..])),
+        b"HINCRBY" => Access::Write(Write::Increment {
+            field: a[1],
+            delta: integer(a[2]).unwrap(),
+        }),
+        b"HGET" => Access::Read(Read::Get(a[1])),
+        b"HMGET" => Access::Read(Read::GetMany(&a[1..])),
+        b"HGETALL" => Access::Read(Read::All),
+        b"HLEN" => Access::Read(Read::Len),
+        b"HEXISTS" => Access::Read(Read::Exists(a[1])),
+        b"HKEYS" => Access::Read(Read::Keys),
+        b"HVALS" => Access::Read(Read::Values),
+        _ => unreachable!(),
+    };
+    Some(Ok((a[0], op)))
+}
+impl Read<'_> {
+    pub(crate) fn execute(self, hash: &Hash) -> Reply<'static> {
+        match self {
+            Self::Get(field) => hash.0.get(field).cloned().map_or(Null, Owned),
+            Self::GetMany(fields) => Array(
+                fields
+                    .iter()
+                    .map(|f| hash.0.get(*f).cloned().map_or(Null, Owned))
                     .collect(),
             ),
-            b"HGETALL" => Map(self
+            Self::All => Map(hash
                 .0
                 .iter()
                 .map(|(f, v)| (Owned(f.clone()), Owned(v.clone())))
                 .collect()),
-            b"HDEL" => Integer(a.iter().filter(|&&f| self.0.remove(f).is_some()).count() as i64),
-            b"HLEN" => Integer(self.0.len() as i64),
-            b"HEXISTS" => Integer(i64::from(self.0.contains_key(a[0]))),
-            b"HKEYS" => Array(self.0.keys().cloned().map(Owned).collect()),
-            b"HVALS" => Array(self.0.values().cloned().map(Owned).collect()),
-            b"HINCRBY" => {
-                let Some(delta) = integer(a[1]) else {
-                    return Error("ERR value is not an integer or out of range");
-                };
-                let Some(old) = self.0.get(a[0]).map_or(Some(0), |v| integer(v)) else {
+            Self::Len => Integer(hash.0.len() as i64),
+            Self::Exists(field) => Integer(hash.0.contains_key(field) as i64),
+            Self::Keys => Array(hash.0.keys().cloned().map(Owned).collect()),
+            Self::Values => Array(hash.0.values().cloned().map(Owned).collect()),
+        }
+    }
+}
+impl Write<'_> {
+    pub(crate) fn execute(self, hash: &mut Hash) -> Reply<'static> {
+        match self {
+            Self::Set { pairs, legacy } => {
+                let mut added = 0;
+                for [field, value] in pairs.as_chunks::<2>().0 {
+                    added += i64::from(hash.0.insert(field.to_vec(), value.to_vec()).is_none());
+                }
+                if legacy { Simple("OK") } else { Integer(added) }
+            }
+            Self::SetNx(field, value) => {
+                use std::collections::btree_map::Entry;
+                match hash.0.entry(field.to_vec()) {
+                    Entry::Occupied(_) => Integer(0),
+                    Entry::Vacant(entry) => {
+                        entry.insert(value.to_vec());
+                        Integer(1)
+                    }
+                }
+            }
+            Self::Delete(fields) => Integer(
+                fields
+                    .iter()
+                    .filter(|&&f| hash.0.remove(f).is_some())
+                    .count() as i64,
+            ),
+            Self::Increment { field, delta } => {
+                let Some(old) = hash.0.get(field).map_or(Some(0), |v| integer(v)) else {
                     return Error("ERR hash value is not an integer");
                 };
                 let Some(n) = old.checked_add(delta) else {
                     return Error("ERR increment or decrement would overflow");
                 };
-                self.0.insert(a[0].to_vec(), n.to_string().into_bytes());
+                hash.0.insert(field.to_vec(), n.to_string().into_bytes());
                 Integer(n)
             }
-            _ => unreachable!("hash command validated before dispatch"),
         }
     }
 }

@@ -465,9 +465,9 @@ writes serialize through the execution gate. Mutations clone/diff touched
 collections in memory, so preparing a queue push/pop is still O(queue size)
 even though its disk update touches only the affected records. Startup and
 expiry sweeping visit the working set. No group commit, backup/migration tool,
-replication or compaction command is provided. New multikey commands or new
-read-side mutations must update Commands::capture's affected-key resolution;
-keep this in sync alongside transaction arity metadata.
+replication or compaction command is provided. Command handlers now inherit journaling from the mutation boundaries described
+in the review-follow-up milestone below; the old affected-key classifier has
+been removed.
 
 Recovery tests cover every type and binary identities, duplicate list items,
 TTL downtime/PERSIST, deletions/FLUSHDB, SELECT, EXEC runtime errors, discarded
@@ -592,3 +592,53 @@ are documented; there is run variation. Hosted CI awaits the user's push.
 Next storage work: entry-level journals for the remaining collection types,
 resource limits, and backup/migration policy. Whole-key deletion, LREM matching,
 expiry and recovery remain proportional to affected data.
+
+
+**Store review follow-up implemented.** The P2 persistence classification table
+has been removed. `store/keyspace.rs` is the mutable command-facing database
+view: insert, entry/get_mut, removal, clearing, expiry and metadata writes
+capture before-images at their actual mutation boundaries. Typed list writes
+retain incremental record journals and promotion on subsequent full-value
+mutation. INFO, SCAN, sweeping, native scripts and BRPOP share these paths.
+The view offers read-only map access and no DerefMut. Family executors never
+receive the raw mutable database. Loading, rollback and journal cleanup are
+explicit exceptions, outside forward command mutations.
+
+The P2 dispatcher refactor splits syntax/value operations into typed key,
+string, list, set, hash and sorted-set families. Collection reads are immutable;
+writes request journaled access. Bitfields share a read-only field reader and
+use their parsed actions to decide mutable access. `Store::locked` is roughly
+60 lines of routing; `store/families.rs` retains locking-adjacent key lifecycle,
+type checks, creation/removal, expiry and notifications. Collection-scan options
+still validate after existence/type checks; value/option validation stays at
+execution time for EXEC. Transaction arity validation remains a separate queue
+phase and no longer participates in persistence classification.
+
+The P3 expiry bug is fixed. EXPIRE/PEXPIRE reject unknown options for missing,
+live and expired keys. A local disposable Redis reference also confirmed that
+unknown-option errors precede invalid-integer errors; the parser now follows
+that order and returns `ERR Unsupported option NAME`. Owned error replies use
+the same RESP2/3 line encoder and newline checks as static errors. Unknown
+options remain runtime errors inside EXEC; other successful writes commit.
+The supported expiry conditions remain NX/XX.
+
+Validation: fmt, Clippy, 92 regular Rust tests, the separate actual-server
+SIGKILL/restart check and the explicit TCP framing check pass. New coverage
+performs writes directly through mutation methods without command names, checks
+commit and injected-failure rollback across databases, list promotion, metadata
+and expiry, and loads raw recovered records before startup expiry can hide a
+missed deletion. Read-family tests assert live reads take no before-images.
+Expiry tests exercise both protocols and both storage modes, integer/option
+precedence, unchanged TTLs, and EXEC runtime errors. Both Ruby smokes and full
+Sidekiq suites pass in memory and persistent modes: each suite returns
+782 runs, 5656 assertions, zero failures/errors and two skips. Hosted CI awaits
+the user's push. Persistence format, commit boundary and group settings remain
+unchanged.
+
+A matched release-build regression check completed all nine commands of Eric's
+million-request benchmark on fresh ext4 databases: persistent LPUSH
+60,445 → 60,456 req/s, RPOP 117,330 → 124,719, INCR
+398,883 → 399,361. Three alternating memory trials give median RPOP
+797,448 → 798,085 req/s. The list performance improvements are preserved.
+[Individual results and methodology](list-journal-benchmark.md#mutation-boundary-refactor-follow-up)
+include the baseline source commit and ignored raw-log paths.

@@ -581,3 +581,43 @@ async fn sigkill_recovers_incremental_list_removals_recreation_and_metadata() {
     .await;
     close(c, task).await;
 }
+
+#[tokio::test]
+async fn expiry_options_validate_before_lookup_and_execute_as_runtime_errors() {
+    for persistent in [false, true] {
+        for protocol in [2, 3] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = if persistent {
+                Store::open(dir.path().join("expiry-options.redb")).unwrap()
+            } else {
+                Store::default()
+            };
+            let (mut c, task) = connect(&store);
+            if protocol == 3 {
+                send(&mut c, "HELLO 3\nPING").await;
+                let mut output = vec![];
+                while !output.ends_with(b"+PONG\r\n") {
+                    output.push(c.read_u8().await.unwrap());
+                }
+            }
+            send(&mut c, "SET live value\nSET expired value PX 1").await;
+            expect(&mut c, b"+OK\r\n+OK\r\n").await;
+            sleep(Duration::from_millis(5)).await;
+            send(
+                &mut c,
+                "EXPIRE missing nope NX\nPEXPIRE live nope\nPTTL live",
+            )
+            .await;
+            expect(&mut c,b"-ERR value is not an integer or out of range\r\n-ERR value is not an integer or out of range\r\n:-1\r\n").await;
+            for command in ["EXPIRE", "PEXPIRE"] {
+                for key in ["missing", "live", "expired"] {
+                    send(&mut c,&format!("{command} {key} 1 INVALID\n{command} {key} nope INVALID\n{command} {key} 1 NX XX")).await;
+                    expect(&mut c,b"-ERR Unsupported option INVALID\r\n-ERR Unsupported option INVALID\r\n-ERR NX and XX, GT or LT options at the same time are not compatible\r\n").await;
+                }
+            }
+            send(&mut c,"PTTL live\nEXPIRE missing 1 NX\nPEXPIRE missing 1 XX\nMULTI\nEXPIRE missing 1 INVALID\nPEXPIRE live 10000 INVALID\nSET after yes\nEXEC\nGET after\nPTTL live").await;
+            expect(&mut c,b":-1\r\n:0\r\n:0\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*3\r\n-ERR Unsupported option INVALID\r\n-ERR Unsupported option INVALID\r\n+OK\r\n$3\r\nyes\r\n:-1\r\n").await;
+            close(c, task).await;
+        }
+    }
+}

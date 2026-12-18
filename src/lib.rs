@@ -1,6 +1,8 @@
 mod bitfield;
+mod command;
 mod hash;
 mod info;
+mod keys;
 mod list;
 mod persistence;
 pub mod resp;
@@ -10,5 +12,6 @@ pub mod server;
 mod set;
 mod sorted_set;
 pub mod store;
+mod strings;
 mod transaction;
 mod writer;

@@ -24,7 +24,8 @@ See [storage design, format and limits](docs/storage.md). There is no authentica
   and do not roll back writes. BRPOP inside EXEC never waits. WATCH/UNWATCH
   are unsupported.
 - Keys: TYPE, EXISTS, DEL, UNLINK (synchronous), EXPIRE and PEXPIRE
-  (NX or XX), TTL, PTTL, PERSIST, SCAN (MATCH, COUNT, TYPE).
+  (NX or XX; options validate even for missing keys), TTL, PTTL, PERSIST,
+  SCAN (MATCH, COUNT, TYPE).
 - Strings: SET (NX or XX, EX or PX), GET, MSET, MGET, INCR, INCRBY.
 - Bitfields: BITFIELD GET/SET/INCRBY, BITFIELD_RO GET, signed i1–i64 and
   unsigned u1–u63 fields, absolute bit offsets or width-scaled `#` offsets,

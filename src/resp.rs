@@ -126,6 +126,7 @@ pub enum Protocol {
 pub enum Reply<'a> {
     Simple(&'a str),
     Error(&'a str),
+    OwnedError(String),
     Bulk(&'a [u8]),
     Owned(Vec<u8>),
     Integer(i64),
@@ -140,6 +141,10 @@ pub enum Reply<'a> {
 }
 
 impl Reply<'_> {
+    pub(crate) fn is_error(&self) -> bool {
+        matches!(self, Self::Error(_) | Self::OwnedError(_))
+    }
+
     pub fn encode(&self, protocol: Protocol, out: &mut Vec<u8>) -> io::Result<()> {
         let v3 = protocol == Protocol::V3;
         match self {
@@ -157,6 +162,7 @@ impl Reply<'_> {
                 };
                 write!(out, "{prefix}{s}\r\n")?;
             }
+            Self::OwnedError(s) => Reply::Error(s).encode(protocol, out)?,
             Self::Owned(b) => Reply::Bulk(b).encode(protocol, out)?,
             Self::Bulk(b) => {
                 write!(out, "${}\r\n", b.len())?;

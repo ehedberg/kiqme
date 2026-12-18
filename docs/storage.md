@@ -36,6 +36,38 @@ TTL durations. Runtime expiry also uses wall-clock time; blocking-pop timeouts
 remain monotonic. Downtime counts toward expiry, updates preserve the same
 deadline, and expired records are removed durably on startup/access/sweeping.
 
+## Mutation boundaries and command families
+
+Command handlers receive a `store::keyspace::Keyspace` view rather than a mutable
+HashMap. Insert, mutable entry access, replacement, removal and clearing record
+before-images at those mutation boundaries. Expiry on access, INFO, SCAN and
+background sweeping uses the same removal path. There is no command-name,
+affected-key-position or read/write table in persistence. Native scheduler and
+BRPOP operations inherit journaling from the mutations they actually perform.
+
+Ordinary mutable entry access captures the original full value, including
+promotion of any earlier incremental list edits. The expiry setter exposes only
+the deadline field, preserving metadata-only list changes. Typed list writes
+use the per-record journal and handle creation, last-element removal and
+recreation within that boundary. The view exposes immutable map access but no
+`DerefMut`; command-family executors receive typed values, not the raw database.
+Loading, rollback and commit-time journal cleanup remain explicit internal paths.
+
+Family modules parse typed key, string, list, set, hash and sorted-set operations.
+Collection read operations take immutable values; writes use journaled mutable
+access. Bitfield operations derive their access from their parsed actions.
+Cursor parsing stays before lookup; collection-scan option parsing deliberately
+stays after existence/type checks, matching its existing Redis behavior. The
+store retains database locking, expiry, type checks, collection creation/removal
+and notifications. Transaction queuing still checks command existence/arity
+separately from execution-time value/option validation.
+
+EXPIRE/PEXPIRE options validate before key lookup and before the TTL's integer
+parse. Unknown options produce `ERR Unsupported option NAME` even for missing
+or expired keys; successful commands in an EXEC with such runtime errors still
+commit. Dynamic error replies use the same RESP2/3 error-line encoding and
+newline rejection as static errors.
+
 ## Group commit and pipelines
 
 Each connection submits up to 64 complete, already-buffered requests or roughly
@@ -140,7 +172,8 @@ worker recovery after Sidekiq BasicFetch has removed a job from its queue.
 ## Tests
 
 `cargo test --all-targets` includes reopen/TTL/transaction/record-diff tests,
-incremental-list/reference-model tests, commit-failure injection,
+incremental-list/reference-model tests, mutation-boundary commit/rollback tests,
+read-only snapshot guards, expiry validation/precedence, commit-failure injection,
 paused-commit/grouping tests and Unix subprocess
 SIGKILL tests. The kill tests check acknowledged writes and pipelines, discarded
 queued commands and all-or-nothing cross-database EXEC recovery while a child repeatedly commits transactions.
