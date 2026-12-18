@@ -170,20 +170,7 @@ impl Reply<'_> {
             Self::Boolean(b) if v3 => out.extend_from_slice(if *b { b"#t\r\n" } else { b"#f\r\n" }),
             Self::Boolean(b) => write!(out, ":{}\r\n", u8::from(*b))?,
             Self::Double(n) => {
-                let s = if n.is_nan() {
-                    "nan".into()
-                } else if n.is_finite() && *n != 0.0 && (n.abs() < 1e-6 || n.abs() >= 1e19) {
-                    let raw = format!("{n:e}");
-                    let (digits, exponent) = raw.split_once('e').unwrap();
-                    let exponent: i32 = exponent.parse().unwrap();
-                    if exponent >= 0 {
-                        format!("{digits}e+{exponent}")
-                    } else {
-                        raw
-                    }
-                } else {
-                    n.to_string()
-                };
+                let s = double_string(*n);
                 if v3 {
                     write!(out, ",{s}\r\n")?;
                 } else {
@@ -224,5 +211,22 @@ impl Reply<'_> {
             }
         }
         Ok(())
+    }
+}
+
+pub(crate) fn double_string(n: f64) -> String {
+    if n.is_nan() {
+        "nan".into()
+    } else if n.is_finite() && n != 0.0 && (n.abs() < 1e-6 || n.abs() >= 1e19) {
+        let raw = format!("{n:e}");
+        let (digits, exponent) = raw.split_once('e').unwrap();
+        let exponent: i32 = exponent.parse().unwrap();
+        if exponent >= 0 {
+            format!("{digits}e+{exponent}")
+        } else {
+            raw
+        }
+    } else {
+        n.to_string()
     }
 }

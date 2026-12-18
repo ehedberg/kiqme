@@ -14,6 +14,17 @@ enum Value {
     Set(crate::set::Set),
     SortedSet(crate::sorted_set::SortedSet),
 }
+impl Value {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::String(_) => "string",
+            Self::Hash(_) => "hash",
+            Self::List(_) => "list",
+            Self::Set(_) => "set",
+            Self::SortedSet(_) => "zset",
+        }
+    }
+}
 struct Entry {
     value: Value,
     expires: Option<Instant>,
@@ -249,12 +260,38 @@ impl Store {
         if let Some(error) = arity_error {
             return Error(error);
         }
-        let scan = if cmd == b"SSCAN" {
+        if cmd == b"SCAN" {
+            let Some(raw_cursor) = a.first() else {
+                return Error("ERR wrong number of arguments for 'scan' command");
+            };
+            let scan = match crate::scan::cursor(raw_cursor)
+                .and_then(|c| crate::scan::Scan::parse_options(c, &a[1..], true))
+            {
+                Ok(scan) => scan,
+                Err(error) => return error,
+            };
+            map.retain(|_, e| e.live(now));
+            return scan.page(map.iter().map(|(k, e)| (k.as_slice(), e)), |key, entry| {
+                if scan
+                    .key_type
+                    .is_none_or(|t| t.eq_ignore_ascii_case(entry.value.kind().as_bytes()))
+                {
+                    vec![Owned(key.to_vec())]
+                } else {
+                    vec![]
+                }
+            });
+        }
+        let scan = if matches!(cmd, b"SSCAN" | b"HSCAN" | b"ZSCAN") {
             if a.len() < 2 {
-                return Error("ERR wrong number of arguments for 'sscan' command");
+                return match cmd {
+                    b"SSCAN" => Error("ERR wrong number of arguments for 'sscan' command"),
+                    b"HSCAN" => Error("ERR wrong number of arguments for 'hscan' command"),
+                    _ => Error("ERR wrong number of arguments for 'zscan' command"),
+                };
             }
-            match crate::set::cursor(a[1]) {
-                Ok(scan) => Some(scan),
+            match crate::scan::cursor(a[1]) {
+                Ok(cursor) => Some(cursor),
                 Err(error) => return error,
             }
         } else {
@@ -275,14 +312,27 @@ impl Store {
         } else {
             expire(k);
         }
-        if let Some(scan) = scan {
-            return match map.get(k).map(|e| &e.value) {
-                None => crate::set::Scan::empty_reply(),
-                Some(Value::Set(set)) => match crate::set::Scan::parse(scan, &a[2..]) {
-                    Ok(scan) => set.scan(&scan),
-                    Err(error) => error,
-                },
-                Some(_) => WRONG,
+        if let Some(cursor) = scan {
+            let Some(entry) = map.get(k) else {
+                return crate::scan::Scan::empty_reply();
+            };
+            if !matches!(
+                (cmd, &entry.value),
+                (b"SSCAN", Value::Set(_))
+                    | (b"HSCAN", Value::Hash(_))
+                    | (b"ZSCAN", Value::SortedSet(_))
+            ) {
+                return WRONG;
+            }
+            let scan = match crate::scan::Scan::parse(cursor, &a[2..]) {
+                Ok(scan) => scan,
+                Err(error) => return error,
+            };
+            return match &entry.value {
+                Value::Set(set) => set.scan(&scan),
+                Value::Hash(hash) => hash.scan(&scan),
+                Value::SortedSet(set) => set.scan(&scan),
+                _ => unreachable!(),
             };
         }
         if hash == Some(true) {
@@ -343,14 +393,7 @@ impl Store {
             (b"EXISTS", _) => {
                 Integer(a.iter().filter(|&&key| map.contains_key(key)).count() as i64)
             }
-            (b"TYPE", 1) => Simple(match map.get(k).map(|e| &e.value) {
-                None => "none",
-                Some(Value::String(_)) => "string",
-                Some(Value::Hash(_)) => "hash",
-                Some(Value::List(_)) => "list",
-                Some(Value::Set(_)) => "set",
-                Some(Value::SortedSet(_)) => "zset",
-            }),
+            (b"TYPE", 1) => Simple(map.get(k).map_or("none", |e| e.value.kind())),
             (b"TTL" | b"PTTL", 1) => match map.get(k) {
                 None => Integer(-2),
                 Some(e) => Integer(e.expires.map_or(-1, |t| {

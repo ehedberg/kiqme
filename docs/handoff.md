@@ -10,9 +10,9 @@ NOSCRIPT reload/retry, while leaving a future job scheduled. Full worker
 boot and full retry/dead-job flows remain unverified or unsupported.
 The smoke test also verifies transactional pagination, scheduled-job removal,
 dead-job trimming and queue clearing through Sidekiq's API.
-Eric reported 782 runs, 5090 assertions, 0 failures, 115 errors and 2 skips
-after hashes (original baseline: 30 failures / 258 errors). The full
-Sidekiq suite has not been rerun for the SSCAN milestone. The smoke test now
+Eric reported 782 runs, 5430 assertions, 0 failures, 51 errors and 2 skips
+after SSCAN (original baseline: 30 failures / 258 errors). The full
+Sidekiq suite has not been rerun for the SCAN/HSCAN/ZSCAN milestone. The smoke test now
 also publishes real launcher heartbeats, looks up the process, decodes worker
 state and verifies idle cleanup, without starting worker or poller threads.
 It now also exercises ProcessSet and WorkSet enumeration, worker lookup/counts
@@ -37,7 +37,7 @@ cargo test --test resp -- --ignored
 cargo run
 ```
 
-The regular suite now has 38 passing tests and one ignored TCP test.
+The regular suite now has 43 passing tests and one ignored TCP test.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
@@ -200,7 +200,7 @@ checks ProcessSet[identity], decodes the HGETALL worker state as Sidekiq::Work,
 checks process/work TTLs, then publishes an idle heartbeat and verifies worker
 hash removal. Cleanup removes its process keys and registration. This passed
 against a disposable server. Full worker boot and job-method execution remain
-unverified. HSCAN and HINCRBYFLOAT remain unsupported. ProcessSet/WorkSet
+unverified. HINCRBYFLOAT remains unsupported. ProcessSet/WorkSet
 enumeration is covered by the SSCAN milestone below.
 
 **SSCAN milestone implemented.** SSCAN accepts an unsigned 64-bit cursor,
@@ -235,7 +235,36 @@ It resets `process_cleanup` on the disposable server so cleanup can be tested
 on repeat runs. The optional capture contains 383 SSCAN calls, all with key
 and cursor and no options.
 
-Next steps: use remaining Sidekiq suite errors to prioritize SCAN/HSCAN/ZSCAN,
-additional sorted-set forms, metrics or INFO. Full worker boot is unverified.
+**SCAN/HSCAN/ZSCAN milestone implemented.** All four scan commands share
+cursor parsing, MATCH globbing and COUNT validation in `src/scan.rs`. SCAN
+also accepts TYPE (case-insensitive key type; unknown types match nothing).
+Database scans purge expired entries under the database lock and use only
+the selected database. HSCAN/ZSCAN validate cursor before key lookup and
+options after type lookup, preserving missing-key and WRONGTYPE precedence.
+HSCAN NOVALUES and ZSCAN NOSCORES are unsupported.
+
+HSCAN returns flat field/value bulk-string pairs. ZSCAN returns flat
+member/score bulk-string pairs even in RESP3, unlike ZRANGE WITHSCORES.
+Score text reuses the codec's float formatter. MATCH applies only to keys,
+fields or members, not values/scores. COUNT counts identities before MATCH
+or TYPE filtering, so empty pages can have nonzero cursors.
+
+SCAN/HSCAN/ZSCAN compute stable hashes of keys/fields/members and sort borrowed
+metadata per request. They retain SSCAN's mutation guarantees without
+per-client snapshots or cursor caches. Score/value updates don't change
+identity order. This costs O(n log n) time and O(n) metadata per page; only
+returned values are cloned. SSCAN retains its persistent bucket index. All
+cursors remain opaque and page boundaries differ from Redis.
+
+Five permanent wire tests cover type/pattern filters, binary identities and
+values, RESP2/3 flat pair shapes, empty pages, expiry, database isolation,
+transactions and deletions/updates across connections between pages. A local
+comparison matched 398 complete scan results/error replies with Redis across
+RESP2/3. The Ruby smoke passed key enumeration via SCAN TYPE hash, worker-hash
+enumeration via HSCAN, ScheduledSet#scan and #find_job via ZSCAN, alongside
+all previous milestones. Full Sidekiq suite and full worker boot are unverified.
+
+Next steps: use remaining Sidekiq suite errors to prioritize additional
+sorted-set forms, metrics or INFO.
 Check the actual worker startup path before prioritizing them. The current
 HELLO reports kiqme's own version. Redis version checks may need attention.

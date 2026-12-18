@@ -34,6 +34,15 @@ fn bound(b: &[u8]) -> Option<(f64, bool)> {
     Some((score(if exclusive { &b[1..] } else { b })?, exclusive))
 }
 impl SortedSet {
+    pub(crate) fn scan(&self, scan: &crate::scan::Scan<'_>) -> Reply<'static> {
+        scan.page(self.0.iter().map(|(k, v)| (k.as_slice(), v)), |k, v| {
+            vec![
+                Owned(k.to_vec()),
+                Owned(crate::resp::double_string(*v).into_bytes()),
+            ]
+        })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
