@@ -4,7 +4,7 @@ use crate::resp::Limits;
 pub(crate) struct Transaction {
     pub(crate) commands: Vec<Vec<Vec<u8>>>,
     pub(crate) dirty: bool,
-    bytes: usize,
+    pub(crate) bytes: usize,
 }
 impl Transaction {
     pub(crate) fn queue(

@@ -496,3 +496,55 @@ work. Durable queue storage does not itself recover BasicFetch jobs already
 removed by a worker.
 Worker startup and single-job execution are now verified as described above;
 more demanding workloads and failure recovery still need targeted coverage.
+
+**Pipeline-aware group commit milestone implemented.** Persistent connections
+submit up to 64 already-buffered requests / roughly 1 MiB per envelope to a
+dedicated writer. It groups up to 128 envelopes / 8 MiB, waiting at most 100 µs
+for more arrivals, with a 128-envelope queue and 64 MiB admission budget.
+Oversized envelopes execute intact and consume the whole byte budget. These
+bounds exclude connection buffers, waiting admissions, idle transaction queues,
+replies and storage caches; they are not a total memory cap.
+
+Commands execute in FIFO envelope order under one exclusive execution gate;
+record diffs and redb Immediate commit complete before any group reply is
+released. Reads depending on those writes wait too. Before-images deduplicate
+keys across the group, coalescing repeated writes. EXEC remains indivisible,
+including cross-DB SELECT, runtime errors and immediate BRPOP. Ordinary command
+expiry timestamps refresh individually; EXEC freezes one timestamp. Blocking
+BRPOP is a pipeline barrier, flushes earlier replies, queues only immediate
+checks/removals through the writer and keeps waits outside the execution gate.
+Later requests on that connection wait for its result. Failed commits roll
+back the group, withhold success and fail closed as before. The idle writer
+holds a weak reference so Store drop still releases the database file lock.
+Background expiry sweeps retain separate serialized commits.
+
+The full benchmark exposed whole-list payload copies/encoded temporary maps.
+List before-images now share immutable payloads, and list diffs merge borrowed
+stable identities, writing only changed records. Schema 1 is unchanged. List
+preparation still copies/scans the container per group; general collection
+mutation preparation remains O(collection size). In-memory list operations
+now also use reference-counted payloads; see the measured tradeoff below.
+
+Validation: fmt, Clippy, 84 regular Rust tests, the actual TCP framing test
+(included in the regular suite) and separate CLI --data SIGKILL recovery test
+pass. New tests pause a commit to prove replies stay withheld, group 512
+increments across 32 queued envelopes into one commit, inject a failed group
+across clients, test byte-budget backpressure/oversized envelopes, and verify
+pipeline/EXEC/BRPOP ordering, malformed-prefix durability, transaction state
+across 64-request boundaries and acknowledged-pipeline SIGKILL recovery.
+A 1,600-pair reference-diff comparison covers list identity reuse and TTL changes.
+Both Ruby smokes and the complete local Sidekiq suite pass in memory and redb
+modes: each suite returned 782 runs, 5656 assertions, zero failures/errors and
+two skips. Hosted CI has not been run for these uncommitted changes.
+
+[Full benchmark results and reproduction](group-commit-benchmark.md) use Eric's
+million-request command with only an isolated port substituted, fresh ext4 data
+files and release binaries. All nine commands completed. Durable INCR reached
+362,976 req/s at 3.639 ms p50; LPUSH/RPOP reached 15,468/38,710 req/s. A matched
+10,000-request INCR sample went from 797 to 39,841 req/s and 1924 to 4.863 ms p50;
+short-run overhead makes its after throughput lower than the million-request
+run. Single-run in-memory measurements and their variation are included.
+
+Next storage performance work: remove O(collection size) snapshot/diff
+preparation with an entry-level mutation journal, measure latency/throughput
+across pipeline/concurrency levels, and repeat in-memory list measurements.
