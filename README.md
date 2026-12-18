@@ -9,6 +9,7 @@ Without `--data`, data lives in memory and is lost on restart. Use
 durable before successful replies. Buffered pipelines and concurrent clients
 share group commits; EXEC and scheduler operations remain atomic, and BRPOP
 preserves connection ordering. Expiration deadlines survive restarts and include downtime.
+List pushes/pops journal changed elements without scanning the surviving queue.
 See [storage design, format and limits](docs/storage.md). There is no authentication.
 
 ## Supported command subset

@@ -1,5 +1,9 @@
 # Group commit benchmark · December 18, 2026
 
+These measurements describe the initial group-commit checkpoint.
+[Incremental list journals](list-journal-benchmark.md) now replace its remaining
+whole-list preparation and measure the in-memory RPOP fix.
+
 Release builds on the development machine: AMD Ryzen 7 PRO 6850U, 16 logical
 CPUs, Rust 1.100.1, redis-benchmark 8.12.2. Persistent databases were fresh files
 under `target/benchmarks` on ext4; `/tmp` is tmpfs and was avoided. Each run used

@@ -83,7 +83,7 @@ impl Persistence {
                     (Value::List(v), 2) if identity.len() == 16 => {
                         let id = (u128::from_be_bytes(identity.try_into().map_err(|_| invalid())?)
                             ^ (1u128 << 127)) as i128;
-                        v.0.push_back((id, std::sync::Arc::new(data.to_vec())));
+                        v.0.push_back((id, data.to_vec()));
                     }
                     (Value::Hash(v), 3) => {
                         v.0.insert(identity.to_vec(), data.to_vec());
@@ -278,6 +278,45 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
     }
     Ok(out)
 }
+pub(crate) fn list_changes(
+    db: usize,
+    key: &[u8],
+    before_expires: Option<std::time::SystemTime>,
+    after_expires: Option<Option<std::time::SystemTime>>,
+    delta: &crate::list::Delta,
+    changes: &mut Vec<Change>,
+) -> io::Result<()> {
+    let mut prefix = prefix(db, key)?;
+    prefix.push(2);
+    for (id, (before, after)) in &delta.0 {
+        if before == after {
+            continue;
+        }
+        let mut key = prefix.clone();
+        key.extend_from_slice(&((*id as u128) ^ (1u128 << 127)).to_be_bytes());
+        changes.push((key, after.clone()));
+    }
+    match after_expires {
+        None => {
+            *prefix.last_mut().unwrap() = 0;
+            changes.push((prefix, None));
+        }
+        Some(expires) if expires != before_expires => {
+            let entry = Entry {
+                value: Value::List(Default::default()),
+                expires,
+            };
+            changes.extend(
+                records(db, key, Some(&entry))?
+                    .into_iter()
+                    .map(|(k, v)| (k, Some(v))),
+            );
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
 pub(crate) fn diff(
     db: usize,
     key: &[u8],
@@ -302,7 +341,7 @@ pub(crate) fn diff(
         while old.peek().is_some() || new.peek().is_some() {
             match (old.peek(), new.peek()) {
                 (Some((a, av)), Some((b, bv))) if a == b => {
-                    if !std::sync::Arc::ptr_eq(av, bv) && av != bv {
+                    if av != bv {
                         add(*b, Some(bv));
                     }
                     old.next();
