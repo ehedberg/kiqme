@@ -31,11 +31,15 @@ Data lives in memory and is lost on restart. There is no authentication.
   Fields and values are binary safe. HGETALL returns a flat RESP2 array or
   RESP3 map; HMGET preserves requested order and nulls for absent fields.
   Updates preserve key expiry; removing the last field removes the key.
-- Sorted sets: ZADD (multiple pairs, NX or XX, CH), ZCARD, ZREM,
+- Sorted sets: ZADD (multiple pairs, NX or XX, CH), ZINCRBY, ZCARD, ZREM,
   ZPOPMIN (optional count), ZRANGE (ranks or BYSCORE, REV, LIMIT with
   BYSCORE, WITHSCORES), ZREMRANGEBYRANK, ZREMRANGEBYSCORE,
   ZSCAN (MATCH, COUNT).
-  Score bounds accept infinities and exclusive `(` bounds. Equal scores
+  ZINCRBY creates missing members, adds fractional/negative increments,
+  preserves key expiry and rejects NaN results without changing the member.
+  Score input accepts decimal numbers and infinity spellings; hexadecimal
+  floats are unsupported. Score bounds accept infinities and exclusive `(`
+  bounds. Equal scores
   sort by member bytes. RESP3 scored replies contain member/score pairs.
 - Scripting: SCRIPT LOAD/EXISTS/FLUSH (SYNC or ASYNC), EVALSHA for the
   exact [Sidekiq scheduler script](scripts/sidekiq_zpopbyscore.lua), with
@@ -46,7 +50,7 @@ Data lives in memory and is lost on restart. There is no authentication.
   or EVAL support. ASYNC flush currently completes synchronously.
 
 Sorted-set ranges and pops currently sort all members in memory (O(n log n)).
-ZADD INCR/GT/LT, BYLEX and ZINCRBY are unsupported. HSCAN NOVALUES and
+ZADD INCR/GT/LT and BYLEX are unsupported. HSCAN NOVALUES and
 ZSCAN NOSCORES are unsupported. HSCAN/ZSCAN return flat bulk-string pairs
 in both RESP2 and RESP3; ZSCAN MATCH filters members, not their scores.
 SCAN TYPE filters key types case-insensitively; unknown types match no keys.
@@ -81,7 +85,8 @@ trimming and queue cleanup. It also publishes real launcher heartbeats,
 looks up a process, decodes its worker-state hash, enumerates ProcessSet and
 WorkSet, finds active work, prunes a stale process and checks idle cleanup.
 It resets Sidekiq's process-cleanup throttle for repeatable cleanup checks,
-and exercises key/hash enumeration and scheduled-job search/JID lookup.
+and exercises key/hash enumeration, scheduled-job search/JID lookup and
+rescheduling later and then due before promotion and fetching.
 Worker/poller threads are not started. Full worker startup and full
 retry/dead-job flows remain unverified.
 

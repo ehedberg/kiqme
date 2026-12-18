@@ -61,6 +61,7 @@ pub(crate) fn valid_arity(cmd: &[u8], args: &[&[u8]]) -> Option<bool> {
         b"INCRBY" | b"SISMEMBER" | b"LINDEX" => n == 3,
         b"SADD" | b"SREM" | b"LPUSH" | b"RPUSH" | b"ZREM" | b"BRPOP" | b"EVALSHA" => n >= 3,
         b"LRANGE" | b"LREM" | b"ZREMRANGEBYRANK" | b"ZREMRANGEBYSCORE" => n == 4,
+        b"ZINCRBY" => n == 4,
         b"ZADD" | b"ZRANGE" => n >= 4,
         b"ZPOPMIN" => n == 2 || n == 3,
         _ => return None,

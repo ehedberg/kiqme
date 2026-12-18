@@ -7,23 +7,24 @@ const SYNTAX: Reply = Error("ERR syntax error");
 const FLOAT: Reply = Error("ERR value is not a valid float");
 const INTEGER: Reply = Error("ERR value is not an integer or out of range");
 
-fn score(b: &[u8]) -> Option<f64> {
+pub(crate) fn score(b: &[u8]) -> Option<f64> {
     let s = std::str::from_utf8(b).ok()?;
     if s.is_empty() || s.trim() != s {
         return None;
     }
     let n = match s.to_ascii_lowercase().as_str() {
-        "inf" | "+inf" => f64::INFINITY,
-        "-inf" => f64::NEG_INFINITY,
+        "inf" | "+inf" | "infinity" | "+infinity" => f64::INFINITY,
+        "-inf" | "-infinity" => f64::NEG_INFINITY,
         _ => {
             let n: f64 = s.parse().ok()?;
-            if !n.is_finite() {
+            let mantissa = s.split(['e', 'E']).next().unwrap_or(s);
+            if !n.is_finite() || (n == 0.0 && mantissa.bytes().any(|b| matches!(b, b'1'..=b'9'))) {
                 return None;
             }
             n
         }
     };
-    (!n.is_nan()).then_some(if n == 0.0 { 0.0 } else { n })
+    (!n.is_nan()).then_some(n)
 }
 fn integer(b: &[u8]) -> Option<i64> {
     let n = std::str::from_utf8(b).ok()?.parse::<i64>().ok()?;
@@ -49,6 +50,19 @@ impl SortedSet {
 
     pub(crate) fn execute(&mut self, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
         match cmd {
+            b"ZINCRBY" => {
+                let Some(delta) = score(a[0]) else {
+                    return FLOAT;
+                };
+                let result = self.0.get(a[1]).map_or(delta, |old| old + delta);
+                if result.is_nan() {
+                    return Error("ERR resulting score is not a number (NaN)");
+                }
+                // Redis normalizes stored zero but preserves the result's sign.
+                self.0
+                    .insert(a[1].to_vec(), if result == 0.0 { 0.0 } else { result });
+                Double(result)
+            }
             b"ZADD" => {
                 let mut pos = 0;
                 let (mut nx, mut xx, mut ch) = (false, false, false);
@@ -85,7 +99,7 @@ impl SortedSet {
                         continue;
                     }
                     count += i64::from(old.is_none() || (ch && old != Some(n)));
-                    self.0.insert(p[1].to_vec(), n);
+                    self.0.insert(p[1].to_vec(), if n == 0.0 { 0.0 } else { n });
                 }
                 Integer(count)
             }
