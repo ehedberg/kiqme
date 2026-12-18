@@ -11,6 +11,7 @@ enum Value {
     String(Data),
     List(VecDeque<Data>),
     Set(HashSet<Data>),
+    SortedSet(crate::sorted_set::SortedSet),
 }
 struct Entry {
     value: Value,
@@ -33,7 +34,12 @@ struct Database {
     changed: Notify,
 }
 #[derive(Default, Clone)]
-pub struct Store(Arc<[Database; 16]>);
+pub struct Store(Arc<Shared>);
+#[derive(Default)]
+struct Shared {
+    databases: [Database; 16],
+    scripts: crate::scripts::ScriptCache,
+}
 const WRONG: Reply = Error("WRONGTYPE Operation against a key holding the wrong kind of value");
 const NUMBER: Reply = Error("ERR value is not an integer or out of range");
 const SYNTAX: Reply = Error("ERR syntax error");
@@ -55,7 +61,7 @@ fn index(i: i64, len: usize) -> i64 {
 }
 impl Store {
     pub fn purge(&self) {
-        for db in self.0.iter() {
+        for db in self.0.databases.iter() {
             let now = Instant::now();
             db.keys.lock().unwrap().retain(|_, v| v.live(now));
         }
@@ -78,9 +84,9 @@ impl Store {
             return NUMBER;
         };
         loop {
-            let changed = self.0[db].changed.notified();
+            let changed = self.0.databases[db].changed.notified();
             {
-                let db = &self.0[db];
+                let db = &self.0.databases[db];
                 let mut map = db.keys.lock().unwrap();
                 let now = Instant::now();
                 for &key in keys {
@@ -100,7 +106,56 @@ impl Store {
     }
 
     pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
-        let db = &self.0[db];
+        if cmd == b"SCRIPT" {
+            return self.0.scripts.execute(a);
+        }
+        if cmd == b"EVALSHA" {
+            if a.len() < 2 {
+                return Error("ERR wrong number of arguments for 'evalsha' command");
+            }
+            let Some(keys) = number(a[1]) else {
+                return NUMBER;
+            };
+            if keys < 0 {
+                return Error("ERR Number of keys can't be negative");
+            }
+            if keys as u64 > (a.len() - 2) as u64 {
+                return Error("ERR Number of keys can't be greater than number of args");
+            }
+            // Cache lookup ends before taking a database lock. A concurrent flush
+            // affects later lookups, not a script that has already resolved.
+            if !self.0.scripts.contains(a[0]) {
+                return crate::scripts::NOSCRIPT;
+            }
+            if keys != 1 || a.len() != 4 {
+                return Error(
+                    "ERR Sidekiq scheduler script requires one key and one score argument",
+                );
+            }
+            let db = &self.0.databases[db];
+            let mut map = db.keys.lock().unwrap();
+            let now = Instant::now();
+            // Reuse the command behavior, including expiry, bounds and errors,
+            // while holding one lock across both operations. Never await here.
+            return match Self::locked(
+                db,
+                &mut map,
+                now,
+                b"ZRANGE",
+                &[a[2], b"-inf", a[3], b"BYSCORE", b"LIMIT", b"0", b"1"],
+            ) {
+                Array(mut rows) => match rows.pop() {
+                    Some(Owned(member)) => {
+                        Self::locked(db, &mut map, now, b"ZREM", &[a[2], &member]);
+                        Owned(member)
+                    }
+                    None => Null,
+                    _ => unreachable!("ZRANGE returns bulk members"),
+                },
+                error => error,
+            };
+        }
+        let db = &self.0.databases[db];
         let mut map = db.keys.lock().unwrap();
         let now = Instant::now();
         Self::locked(db, &mut map, now, cmd, a)
@@ -117,6 +172,25 @@ impl Store {
             map.clear();
             return OK;
         }
+        let arity_error = match cmd {
+            b"ZADD" if a.len() < 3 => Some("ERR wrong number of arguments for 'zadd' command"),
+            b"ZCARD" if a.len() != 1 => Some("ERR wrong number of arguments for 'zcard' command"),
+            b"ZRANGE" if a.len() < 3 => Some("ERR wrong number of arguments for 'zrange' command"),
+            b"ZREM" if a.len() < 2 => Some("ERR wrong number of arguments for 'zrem' command"),
+            b"ZPOPMIN" if a.is_empty() || a.len() > 2 => {
+                Some("ERR wrong number of arguments for 'zpopmin' command")
+            }
+            b"ZREMRANGEBYRANK" if a.len() != 3 => {
+                Some("ERR wrong number of arguments for 'zremrangebyrank' command")
+            }
+            b"ZREMRANGEBYSCORE" if a.len() != 3 => {
+                Some("ERR wrong number of arguments for 'zremrangebyscore' command")
+            }
+            _ => None,
+        };
+        if let Some(error) = arity_error {
+            return Error(error);
+        }
         let Some(&k) = a.first() else {
             return SYNTAX;
         };
@@ -132,6 +206,29 @@ impl Store {
         } else {
             expire(k);
         }
+        if matches!(
+            cmd,
+            b"ZADD"
+                | b"ZCARD"
+                | b"ZRANGE"
+                | b"ZREM"
+                | b"ZPOPMIN"
+                | b"ZREMRANGEBYRANK"
+                | b"ZREMRANGEBYSCORE"
+        ) {
+            let mut empty = Entry::new(Value::SortedSet(Default::default()));
+            let entry = map.get_mut(k).unwrap_or(&mut empty);
+            let Value::SortedSet(set) = &mut entry.value else {
+                return WRONG;
+            };
+            let reply = set.execute(cmd, &a[1..]);
+            if set.is_empty() {
+                map.remove(k);
+            } else if !map.contains_key(k) {
+                map.insert(k.to_vec(), empty);
+            }
+            return reply;
+        }
         match (cmd, a.len()) {
             (b"DEL" | b"UNLINK", _) => {
                 Integer(a.iter().filter(|&&key| map.remove(key).is_some()).count() as i64)
@@ -144,6 +241,7 @@ impl Store {
                 Some(Value::String(_)) => "string",
                 Some(Value::List(_)) => "list",
                 Some(Value::Set(_)) => "set",
+                Some(Value::SortedSet(_)) => "zset",
             }),
             (b"TTL" | b"PTTL", 1) => match map.get(k) {
                 None => Integer(-2),
