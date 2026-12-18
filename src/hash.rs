@@ -51,6 +51,10 @@ fn integer(b: &[u8]) -> Option<i64> {
     (n.to_string().as_bytes() == b).then_some(n)
 }
 impl Hash {
+    pub(crate) fn payload_bytes(&self) -> usize {
+        self.0.iter().map(|(k, v)| k.len() + v.len()).sum()
+    }
+
     pub(crate) fn scan(&self, scan: &crate::scan::Scan<'_>) -> Reply<'static> {
         scan.page(self.0.iter().map(|(k, v)| (k.as_slice(), v)), |k, v| {
             vec![Owned(k.to_vec()), Owned(v.clone())]
