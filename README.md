@@ -18,6 +18,13 @@ Data lives in memory and is lost on restart. There is no authentication.
 - Keys: TYPE, EXISTS, DEL, UNLINK (synchronous), EXPIRE and PEXPIRE
   (NX or XX), TTL, PTTL, PERSIST, SCAN (MATCH, COUNT, TYPE).
 - Strings: SET (NX or XX, EX or PX), GET, MSET, MGET, INCR, INCRBY.
+- Bitfields: BITFIELD GET/SET/INCRBY, BITFIELD_RO GET, signed i1–i64 and
+  unsigned u1–u63 fields, absolute bit offsets or width-scaled `#` offsets,
+  and OVERFLOW WRAP/SAT/FAIL. Operations execute in order on ordinary binary
+  strings using most-significant-bit order. Reads past the end return zero;
+  writes zero-fill gaps and preserve expiry. FAIL yields a null result while
+  later operations continue. Starting offsets are limited to 512 MiB.
+  BITFIELD_RO accepts overflow directives but rejects SET/INCRBY.
 - Lists: LPUSH, RPUSH, LPOP and RPOP (single element), LLEN, LINDEX,
   LRANGE, LREM, BRPOP (multiple queues, fractional seconds, 0 waits indefinitely).
 - Sets: SADD, SREM, SCARD, SISMEMBER, SMEMBERS, SSCAN (cursor, MATCH,
@@ -87,6 +94,8 @@ WorkSet, finds active work, prunes a stale process and checks idle cleanup.
 It resets Sidekiq's process-cleanup throttle for repeatable cleanup checks,
 and exercises key/hash enumeration, scheduled-job search/JID lookup and
 rescheduling later and then due before promotion and fetching.
+It also persists and reads histogram buckets, checks accumulation/expiry,
+and flushes/queries execution metrics for successful and failed jobs.
 Worker/poller threads are not started. Full worker startup and full
 retry/dead-job flows remain unverified.
 
