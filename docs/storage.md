@@ -10,7 +10,7 @@ schema versions and malformed records fail startup rather than resetting data.
 
 redb is the durable source of truth. Startup checks file integrity and loads
 the dataset into an in-memory working set. A bounded writer groups persistent
-requests under the store's exclusive execution gate. Before-images of affected keys
+requests under the store's exclusive execution gate. Before-images of affected keys or list records
 stage the mutations; changed records commit with `Durability::Immediate`
 before the gate is released or any command reply is sent. A group shares one
 disk transaction. All queued commands in EXEC remain indivisible, including SELECT across databases. Runtime
@@ -53,8 +53,8 @@ backpressure bounds, not a total process memory limit: decoded connection
 buffers, envelopes awaiting admission, queued transactions on idle clients,
 replies, working-set snapshots and redb caches consume additional memory.
 
-Before-images are captured once per touched key across the group. Commands
-execute sequentially and replies are encoded in order, then the group's final
+Whole-value before-images are captured once per touched key across the group;
+list edits instead journal their touched element records. Commands execute sequentially and replies are encoded in order, then the group's final
 record changes commit with `Durability::Immediate`. Only after commit succeeds
 are any replies released, including reads that observed those writes. This can
 coalesce repeated updates to the same record. A storage failure rolls back the
@@ -100,16 +100,39 @@ type or deleting it removes its old entry records in the same transaction.
 ## Current limits
 
 The entire working set must fit in RAM. Persistent commands, including reads,
-are serialized through the execution gate. Mutations clone/diff the touched
-collections in memory, so list/set/hash/sorted-set mutation preparation is
-O(collection size) even when only one disk record changes. List snapshots share
-immutable element payloads and merge ordered identities without encoding
-unchanged elements; they still copy/scan the list container per group. Large
-strings are single records. Full collection replacement/removal necessarily affects all
-its records. Expiry sweeping examines the working set, and startup loads it
-all; neither is a disk-streaming implementation. There is no replication, backup command, migration tool, encryption or automatic compaction.
-INFO labels the engine/durability and continues reporting logical dataset
-memory, not disk size or allocator usage.
+are serialized through the execution gate. Set/hash/sorted-set mutations still
+clone/diff touched collections, costing O(collection size) even when only one
+disk record changes. Large strings remain single records. Expiry sweeping
+examines the working set, and startup loads it all; neither streams from disk.
+There is no replication, backup command, migration tool, encryption or automatic
+compaction. INFO labels engine/durability and reports logical dataset memory,
+not disk size or allocator usage.
+
+### Incremental lists
+
+LPUSH/RPUSH/LPOP/RPOP, including BRPOP checks, record only changed element IDs
+and their original/final values. A group journals each ID once and folds later
+changes into its final value, including drain/recreate and position reuse.
+With k distinct touched IDs, each edit costs O(log k) journal work; commit
+preparation visits those k entries plus the touched payload bytes, independent
+of the surviving queue's length. redb still pays its normal
+index/commit costs. Newly created lists write their new elements in full.
+Positive EXPIRE/PEXPIRE and PERSIST update metadata without visiting elements.
+
+Payloads are ordinary owned byte vectors in both storage modes. A persistent
+group attaches one shared journal per touched list; in-memory lists carry no
+active journal and pops return the owned element directly. There is no
+per-element reference counting. The journal survives removal of an empty key,
+and reattaches when a later push recreates that key in the same group. Successful
+commits detach it before replies are released. The disk schema is unchanged.
+
+LREM still scans the queue to find matches, journaling only removed elements.
+Whole-key replacement/removal, FLUSHDB and actual expiry can affect every disk
+record, so they retain full-value preparation. If such an operation follows
+incremental edits, promotion reconstructs the group's original list before
+using the general diff. Failed-group rollback can rebuild the complete original
+queue in O(n log n); this is a recovery path, outside normal successful endpoint
+operations. All journal and database locks stay out of async waits.
 
 This preserves queued data across kiqme crashes; it does not add reliable
 worker recovery after Sidekiq BasicFetch has removed a job from its queue.
@@ -117,12 +140,13 @@ worker recovery after Sidekiq BasicFetch has removed a job from its queue.
 ## Tests
 
 `cargo test --all-targets` includes reopen/TTL/transaction/record-diff tests,
-commit-failure injection, paused-commit/grouping tests and Unix subprocess
+incremental-list/reference-model tests, commit-failure injection,
+paused-commit/grouping tests and Unix subprocess
 SIGKILL tests. The kill tests check acknowledged writes and pipelines, discarded
 queued commands and all-or-nothing cross-database EXEC recovery while a child repeatedly commits transactions.
 Run `cargo test --test persistence -- --ignored` separately for the real
 `--data` server's loopback TCP/SIGKILL/restart check. CI runs both storage
 modes against baseline and rolling Sidekiq, including both Ruby smokes.
 
-See [group commit benchmarks](group-commit-benchmark.md) for measured throughput
-and remaining collection-preparation costs.
+See [group commit benchmarks](group-commit-benchmark.md) and
+[incremental list benchmarks](list-journal-benchmark.md) for measurements.

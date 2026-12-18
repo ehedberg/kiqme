@@ -548,3 +548,47 @@ run. Single-run in-memory measurements and their variation are included.
 Next storage performance work: remove O(collection size) snapshot/diff
 preparation with an entry-level mutation journal, measure latency/throughput
 across pipeline/concurrency levels, and repeat in-memory list measurements.
+
+**Incremental list journal milestone implemented.** Persistent list endpoint
+operations now record changed stable IDs and original/final payloads rather
+than cloning/scanning the queue. Each edit costs O(log k) journal work for k
+distinct touched IDs; preparation visits those entries, independent of the
+surviving list length. Positive EXPIRE/PEXPIRE and PERSIST need only metadata.
+The per-key journal survives an empty key's removal and reattaches on a later
+push, handling drain/recreate and reused positions within a group. Successful
+commits detach it before acknowledgements. Schema 1 and Immediate durability
+are unchanged; EXEC/BRPOP ordering still uses the same writer/gate.
+
+In-memory elements again own their Vec payloads directly, removing the
+per-element Arc introduced by the previous optimization. Persistent groups
+attach one shared record journal per touched list, cloning only touched
+payloads. LREM scans for matches but journals just removals. Whole-key
+replacement/deletion, FLUSHDB and actual expiry promote an active journal to
+the group's original full value before using the general diff. These still
+visit affected records. Failed-group rollback may rebuild a queue in
+O(n log n); ordinary successful pushes/pops avoid that path. Other collection
+types retain whole-value snapshots/diffs.
+
+Validation: fmt, Clippy, 89 regular Rust tests and the separate CLI --data
+recovery test pass. New tests cover a 10,000-element queue with two journaled
+IDs, positive TTL metadata, detach-on-success, rollback before commit and
+injected disk failure, LREM in reverse order, empty/recreated queues, reused
+IDs, full-value promotion, expiry during a group and mixed binary operations
+compared with memory plus repeated reopen. A real child is SIGKILLed after
+acknowledged incremental list pushes, pops, LREM, PERSIST and recreation;
+reopen recovers the expected queue contents and metadata. Both Ruby smokes
+and the full local Sidekiq suite pass in memory and persistent modes:
+782 runs, 5656 assertions, zero failures/errors and two skips in each mode.
+The sibling checkout remains unchanged (its existing t.out is untracked).
+
+[Matched benchmark results](list-journal-benchmark.md) use fresh ext4 files and
+release builds, with all nine commands in Eric's million-request benchmark.
+Persistent LPUSH goes from 14,709 to 61,353 req/s (4.17×), RPOP from 38,752 to
+120,890 req/s (3.12×). Three alternating memory trials give median RPOP
+664,894 → 796,178 req/s (+19.7%), near the pre-Arc reference's 798,085 req/s.
+Memory LPUSH's median is unchanged. Raw results and all individual trials
+are documented; there is run variation. Hosted CI awaits the user's push.
+
+Next storage work: entry-level journals for the remaining collection types,
+resource limits, and backup/migration policy. Whole-key deletion, LREM matching,
+expiry and recovery remain proportional to affected data.

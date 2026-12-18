@@ -189,7 +189,12 @@ fn persistence_child() {
     runtime.block_on(async {
         let store = Store::open(Path::new(&path)).unwrap();
         let (mut c, _task) = connect(&store);
-        if mode == "pipeline" {
+        if mode == "list-journal" {
+            send(&mut c, "RPUSH q a b c\nPEXPIRE q 600000\nRPUSH reset old").await;
+            expect(&mut c, b":3\r\n:1\r\n:1\r\n").await;
+            send(&mut c, "MULTI\nLPUSH q front\nRPOP q\nLREM q -1 a\nPERSIST q\nRPUSH q tail\nEXEC\nBRPOP q 0\nLPOP reset\nRPUSH reset new").await;
+            expect(&mut c, b"+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*5\r\n:4\r\n$1\r\nc\r\n:1\r\n:1\r\n:3\r\n*2\r\n$1\r\nq\r\n$4\r\ntail\r\n$3\r\nold\r\n:1\r\n").await;
+        } else if mode == "pipeline" {
             send(&mut c, &"INCR counter\n".repeat(16)).await;
             let expected: String = (1..=16).map(|n| format!(":{n}\r\n")).collect();
             expect(&mut c, expected.as_bytes()).await;
@@ -558,4 +563,21 @@ async fn exec_spanning_pipeline_batches_is_indivisible_to_other_clients() {
     expect(&mut reader, b"$3\r\n100\r\n").await;
     close(writer, writer_task).await;
     close(reader, reader_task).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigkill_recovers_incremental_list_removals_recreation_and_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list-journal.redb");
+    kill_child(&path, "list-journal");
+    let store = Store::open(&path).unwrap();
+    let (mut c, task) = connect(&store);
+    send(&mut c, "LRANGE q 0 -1\nLRANGE reset 0 -1\nPTTL q").await;
+    expect(
+        &mut c,
+        b"*2\r\n$5\r\nfront\r\n$1\r\nb\r\n*1\r\n$3\r\nnew\r\n:-1\r\n",
+    )
+    .await;
+    close(c, task).await;
 }

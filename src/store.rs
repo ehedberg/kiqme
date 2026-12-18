@@ -87,7 +87,36 @@ fn index(i: i64, len: usize) -> i64 {
 pub(crate) struct Commands<'a> {
     store: &'a Store,
     now: Cell<SystemTime>,
-    journal: RefCell<BTreeMap<(usize, Data), Option<Entry>>>,
+    journal: RefCell<BTreeMap<(usize, Data), Before>>,
+}
+// List journals outlive removal of the working key, so draining and recreating
+// a queue in one group preserves its original records and metadata.
+enum Before {
+    Full(Option<Entry>),
+    List {
+        expires: Option<SystemTime>,
+        delta: Arc<Mutex<crate::list::Delta>>,
+    },
+}
+impl Before {
+    fn restore(&self, current: Option<Entry>) -> Option<Entry> {
+        match self {
+            Self::Full(before) => before.clone(),
+            Self::List { expires, delta } => {
+                let list = match current {
+                    Some(Entry {
+                        value: Value::List(list),
+                        ..
+                    }) => list,
+                    _ => Default::default(),
+                };
+                Some(Entry {
+                    value: Value::List(delta.lock().unwrap().restore(list)),
+                    expires: *expires,
+                })
+            }
+        }
+    }
 }
 impl Commands<'_> {
     pub(crate) fn begin_command(&self) {
@@ -138,7 +167,7 @@ impl Commands<'_> {
             vec![db]
         };
         for db in dbs {
-            let map = self.store.0.databases[db].keys.lock().unwrap();
+            let mut map = self.store.0.databases[db].keys.lock().unwrap();
             let keys: Vec<&[u8]> = match cmd {
                 b"INFO" | b"SCAN" | b"FLUSHDB" => map.keys().map(Vec::as_slice).collect(),
                 b"DEL" | b"UNLINK" | b"EXISTS" | b"MGET" => a.to_vec(),
@@ -150,24 +179,76 @@ impl Commands<'_> {
                     .to_vec(),
                 _ => a.first().copied().into_iter().collect(),
             };
+            let keys: Vec<_> = keys.into_iter().map(<[u8]>::to_vec).collect();
             let mut journal = self.journal.borrow_mut();
             for key in keys {
+                let journal_key = (db, key);
+                let key = journal_key.1.as_slice();
                 if read_only && map.get(key).is_none_or(|entry| entry.live(self.now.get())) {
                     continue;
                 }
-                journal
-                    .entry((db, key.to_vec()))
-                    .or_insert_with(|| map.get(key).cloned());
+                let metadata_only = cmd == b"PERSIST"
+                    || matches!(cmd, b"EXPIRE" | b"PEXPIRE")
+                        && a.get(1).and_then(|v| number(v)).is_none_or(|n| n > 0);
+                let incremental = metadata_only
+                    || matches!(
+                        cmd,
+                        b"LPUSH" | b"RPUSH" | b"LPOP" | b"RPOP" | b"BRPOP" | b"LREM"
+                    );
+                if let Some(before) = journal.get_mut(&journal_key) {
+                    if let Before::List { delta, .. } = before {
+                        if !incremental
+                            || map
+                                .get(key)
+                                .is_some_and(|entry| !entry.live(self.now.get()))
+                        {
+                            // Whole-key operations need the original full value. Pay
+                            // that cost only here, folding earlier element edits back.
+                            let original = before.restore(map.get(key).cloned());
+                            if let Some(Entry {
+                                value: Value::List(list),
+                                ..
+                            }) = map.get_mut(key)
+                            {
+                                list.1 = None;
+                            }
+                            *before = Before::Full(original);
+                        } else if matches!(cmd, b"LPUSH" | b"RPUSH")
+                            && a.len() >= 2
+                            && !map.contains_key(key)
+                        {
+                            // Last pop removed the key; keep the same record journal
+                            // when a later push reuses its positions.
+                            let list = crate::list::List(Default::default(), Some(delta.clone()));
+                            map.insert(key.to_vec(), Entry::new(Value::List(list)));
+                        }
+                    }
+                    continue;
+                }
+                let before = if incremental
+                    && let Some(entry) = map.get_mut(key)
+                    && entry.live(self.now.get())
+                    && let Value::List(list) = &mut entry.value
+                {
+                    let delta = Arc::new(Mutex::new(crate::list::Delta::default()));
+                    list.1 = Some(delta.clone());
+                    Before::List {
+                        expires: entry.expires,
+                        delta,
+                    }
+                } else {
+                    Before::Full(map.get(key).cloned())
+                };
+                journal.insert(journal_key, before);
             }
         }
     }
     fn rollback(&self) {
-        for ((db, key), entry) in self.journal.borrow_mut().iter_mut() {
+        for ((db, key), before) in self.journal.borrow().iter() {
             let mut map = self.store.0.databases[*db].keys.lock().unwrap();
-            if let Some(entry) = entry.take() {
-                map.insert(key.clone(), entry);
-            } else {
-                map.remove(key);
+            let original = before.restore(map.remove(key));
+            if let Some(original) = original {
+                map.insert(key.clone(), original);
             }
         }
     }
@@ -178,9 +259,44 @@ impl Commands<'_> {
         let mut changes = vec![];
         for ((db, key), before) in self.journal.borrow().iter() {
             let map = self.store.0.databases[*db].keys.lock().unwrap();
-            crate::persistence::diff(*db, key, before.as_ref(), map.get(key), &mut changes)?;
+            match before {
+                Before::Full(before) => {
+                    crate::persistence::diff(*db, key, before.as_ref(), map.get(key), &mut changes)?
+                }
+                Before::List { expires, delta } => {
+                    if map
+                        .get(key)
+                        .is_some_and(|entry| !matches!(entry.value, Value::List(_)))
+                    {
+                        return Err(io::Error::other("list journal contains a replaced key"));
+                    }
+                    crate::persistence::list_changes(
+                        *db,
+                        key,
+                        *expires,
+                        map.get(key).map(|entry| entry.expires),
+                        &delta.lock().unwrap(),
+                        &mut changes,
+                    )?;
+                }
+            }
         }
-        disk.commit(&changes)
+        disk.commit(&changes)?;
+        for ((db, key), before) in self.journal.borrow().iter() {
+            if matches!(before, Before::List { .. })
+                && let Some(Entry {
+                    value: Value::List(list),
+                    ..
+                }) = self.store.0.databases[*db]
+                    .keys
+                    .lock()
+                    .unwrap()
+                    .get_mut(key)
+            {
+                list.1 = None;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
@@ -1205,5 +1321,214 @@ mod group_commit_tests {
         assert!(
             matches!(store.with_commands(false, |c| Ok(c.execute(0, b"GET", &[b"warm"]))).unwrap(), Owned(v) if v == b"up")
         );
+    }
+}
+
+#[cfg(test)]
+mod list_journal_tests {
+    use super::*;
+    fn run(store: &Store, cmd: &[u8], args: &[&[u8]]) -> Vec<u8> {
+        store
+            .with_commands(true, |c| {
+                let mut out = vec![];
+                c.execute(0, cmd, args)
+                    .encode(crate::resp::Protocol::V2, &mut out)?;
+                Ok(out)
+            })
+            .unwrap()
+    }
+    fn seed(store: &Store) {
+        run(store, b"RPUSH", &[b"q", b"a", b"b", b"a"]);
+        run(store, b"PEXPIRE", &[b"q", b"600000"]);
+    }
+    #[test]
+    fn endpoint_and_ttl_journals_are_independent_of_queue_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("large.redb")).unwrap();
+        store
+            .with_commands(true, |c| {
+                for _ in 0..10000 {
+                    c.execute(0, b"RPUSH", &[b"q", b"value"]);
+                }
+                Ok(())
+            })
+            .unwrap();
+        store
+            .with_commands(true, |c| {
+                c.execute(0, b"LPUSH", &[b"q", b"new"]);
+                c.execute(0, b"RPOP", &[b"q"]);
+                c.execute(0, b"PEXPIRE", &[b"q", b"600000"]);
+                let journal = c.journal.borrow();
+                let Before::List { delta, .. } = journal.get(&(0, b"q".to_vec())).unwrap() else {
+                    panic!("full snapshot on list fast path")
+                };
+                let delta = delta.lock().unwrap();
+                assert_eq!(delta.0.len(), 2);
+                let mut changes = vec![];
+                let map = store.0.databases[0].keys.lock().unwrap();
+                crate::persistence::list_changes(
+                    0,
+                    b"q",
+                    None,
+                    Some(map[b"q".as_slice()].expires),
+                    &delta,
+                    &mut changes,
+                )?;
+                assert_eq!(changes.len(), 3); // One insert, one removal and metadata.
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(run(&store, b"LLEN", &[b"q"]), b":10000\r\n");
+        let map = store.0.databases[0].keys.lock().unwrap();
+        assert!(matches!(&map[b"q".as_slice()].value, Value::List(list) if list.1.is_none()));
+    }
+    #[test]
+    fn failed_incremental_and_promoted_groups_restore_payloads_positions_and_ttl() {
+        type Request<'a> = (&'a [u8], &'a [&'a [u8]]);
+        let batches: &[&[Request<'_>]] = &[
+            &[(b"LPUSH", &[b"q", b"new"]), (b"RPOP", &[b"q"])],
+            &[
+                (b"LPOP", &[b"q"]),
+                (b"LREM", &[b"q", b"-1", b"a"]),
+                (b"RPOP", &[b"q"]),
+                (b"RPUSH", &[b"q", b"recreated"]),
+            ],
+            &[(b"LPUSH", &[b"q", b"new"]), (b"SET", &[b"q", b"replaced"])],
+            &[(b"RPOP", &[b"q"]), (b"DEL", &[b"q"])],
+            &[(b"LPOP", &[b"q"]), (b"PEXPIRE", &[b"q", b"0"])],
+            &[(b"LPOP", &[b"q"]), (b"FLUSHDB", &[])],
+            &[(b"LPOP", &[b"q"]), (b"PERSIST", &[b"q"])],
+        ];
+        for fail_disk in [false, true] {
+            for batch in batches {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("rollback.redb");
+                let store = Store::open(&path).unwrap();
+                seed(&store);
+                let expires = store.0.databases[0].keys.lock().unwrap()[b"q".as_slice()].expires;
+                if fail_disk {
+                    store
+                        .0
+                        .persistence
+                        .as_ref()
+                        .unwrap()
+                        .fail_commit
+                        .store(true, Ordering::Relaxed);
+                }
+                let result: io::Result<()> = store.with_commands(true, |c| {
+                    for (cmd, args) in *batch {
+                        c.execute(0, cmd, args);
+                    }
+                    if fail_disk {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("abort prepared group"))
+                    }
+                });
+                assert!(result.is_err());
+                {
+                    let map = store.0.databases[0].keys.lock().unwrap();
+                    let entry = &map[b"q".as_slice()];
+                    assert_eq!(entry.expires, expires);
+                    assert!(
+                        matches!(&entry.value, Value::List(list) if list.0.iter().map(|(id,v)| (*id,v.as_slice())).collect::<Vec<_>>() == vec![(0,b"a".as_slice()),(1,b"b".as_slice()),(2,b"a".as_slice())] && list.1.is_none())
+                    );
+                }
+                drop(store);
+                let store = Store::open(&path).unwrap();
+                assert_eq!(
+                    run(&store, b"LRANGE", &[b"q", b"0", b"-1"]),
+                    b"*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\na\r\n"
+                );
+                assert_eq!(
+                    store.0.databases[0].keys.lock().unwrap()[b"q".as_slice()].expires,
+                    expires
+                );
+            }
+        }
+    }
+    #[test]
+    fn expiry_during_a_group_promotes_the_original_list_before_purging() {
+        for cmd in [b"LPOP".as_slice(), b"INFO", b"SCAN"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("expiry.redb");
+            let store = Store::open(&path).unwrap();
+            seed(&store);
+            store
+                .with_commands(true, |c| {
+                    c.execute(0, b"RPOP", &[b"q"]);
+                    c.now.set(SystemTime::now() + Duration::from_secs(601));
+                    let args: &[&[u8]] = match cmd {
+                        b"INFO" => &[],
+                        b"SCAN" => &[b"0"],
+                        _ => &[b"q"],
+                    };
+                    c.execute(0, cmd, args);
+                    c.execute(0, b"RPUSH", &[b"q", b"fresh"]);
+                    Ok(())
+                })
+                .unwrap();
+            drop(store);
+            let store = Store::open(&path).unwrap();
+            assert_eq!(
+                run(&store, b"LRANGE", &[b"q", b"0", b"-1"]),
+                b"*1\r\n$5\r\nfresh\r\n"
+            );
+            assert_eq!(run(&store, b"PTTL", &[b"q"]), b":-1\r\n");
+        }
+    }
+
+    #[test]
+    fn draining_recreating_and_reusing_positions_matches_memory_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reuse.redb");
+        let mut disk = Store::open(&path).unwrap();
+        let memory = Store::default();
+        seed(&disk);
+        seed(&memory);
+        // Deterministic binary-safe mixed commands, including whole-key promotion.
+        let mut random = 1234567u64;
+        for group in 0..120 {
+            let mut requests = Vec::new();
+            for _ in 0..20 {
+                random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let command: (&[u8], Vec<&[u8]>) = match (random >> 32) % 12 {
+                    0 => (b"LPUSH", vec![b"q", b"\0x", b"a"]),
+                    1 => (b"RPUSH", vec![b"q", b"a", b"\xff"]),
+                    2 => (b"LPOP", vec![b"q"]),
+                    3 => (b"RPOP", vec![b"q"]),
+                    4 => (b"LREM", vec![b"q", b"-1", b"a"]),
+                    5 => (b"DEL", vec![b"q"]),
+                    6 => (b"SET", vec![b"q", b"string"]),
+                    7 => (b"PERSIST", vec![b"q"]),
+                    8 => (b"PEXPIRE", vec![b"q", b"600000"]),
+                    9 => (b"PEXPIRE", vec![b"q", b"0"]),
+                    10 => (b"BRPOP", vec![b"absent", b"q", b"0"]),
+                    _ => (b"LRANGE", vec![b"q", b"0", b"-1"]),
+                };
+                requests.push(command);
+            }
+            let execute = |c: &Commands<'_>| -> io::Result<Vec<u8>> {
+                let mut replies = Vec::new();
+                for (cmd, args) in &requests {
+                    c.execute(0, cmd, args)
+                        .encode(crate::resp::Protocol::V3, &mut replies)?;
+                }
+                Ok(replies)
+            };
+            assert_eq!(
+                disk.with_commands(true, execute).unwrap(),
+                memory.with_commands(true, execute).unwrap()
+            );
+            if group % 10 == 0 {
+                drop(disk);
+                disk = Store::open(&path).unwrap();
+                assert_eq!(run(&disk, b"TYPE", &[b"q"]), run(&memory, b"TYPE", &[b"q"]));
+                assert_eq!(
+                    run(&disk, b"LRANGE", &[b"q", b"0", b"-1"]),
+                    run(&memory, b"LRANGE", &[b"q", b"0", b"-1"])
+                );
+            }
+        }
     }
 }
