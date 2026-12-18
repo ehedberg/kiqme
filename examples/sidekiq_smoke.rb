@@ -3,6 +3,9 @@
 require "sidekiq"
 require "sidekiq/fetch"
 require "sidekiq/scheduled"
+require "sidekiq/api"
+require "sidekiq/paginator"
+require "sidekiq/launcher"
 require "securerandom"
 require "digest/sha1"
 
@@ -22,6 +25,9 @@ fixture = File.binread(File.join(__dir__, "../scripts/sidekiq_zpopbyscore.lua"))
 abort "Sidekiq scheduler script has changed" unless script == fixture
 sha = Digest::SHA1.hexdigest(script)
 scheduled_members = []
+launcher = nil
+worker_tid = "kiqme-smoke-thread"
+stale_identity = "#{queue}:stale"
 
 check_fetch = lambda do |jid, argument|
   work = fetcher.retrieve_work
@@ -70,9 +76,88 @@ begin
     abort "Unexpected queued job" unless conn.call("LLEN", "queue:#{queue}") == 0
   end
   puts "Scheduled promotion and NOSCRIPT recovery verified; future job stayed scheduled"
-ensure
+
+  paginator = Object.new.extend(Sidekiq::Paginator)
+  _, total, items = paginator.page("schedule")
+  abort "Transactional pagination failed" unless total >= 1 && items.any? { |member, score| Sidekiq.load_json(member)["jid"] == future_jid && score > Time.now.to_f }
+
+  # Exercise Sidekiq's atomic range-read/removal path, then fetch that job.
+  entry = Sidekiq::ScheduledSet.new.find { |job| job.jid == future_jid }
+  abort "Future job missing from API" unless entry
+  entry.add_to_queue
+  check_fetch.call(future_jid, "future")
+
+  Sidekiq::DeadSet.new.kill(scheduled_members.first, notify_failure: false)
   config.redis do |conn|
-    conn.call("ZREM", "schedule", *scheduled_members) unless scheduled_members.empty?
+    abort "Dead-job trim removed fresh job" unless conn.call("ZRANGE", "dead", 0, -1).include?(scheduled_members.first)
+  end
+  SmokeJob.set(queue: queue).perform_async("clear")
+  Sidekiq::Queue.new(queue).clear
+  config.redis do |conn|
+    abort "Queue clear failed" unless conn.call("EXISTS", "queue:#{queue}") == 0 && conn.call("SISMEMBER", "queues", queue) == 0
+  end
+  puts "Transactions verified: pagination, scheduled removal, dead-job trim and queue clear"
+
+  # Publish the real launcher's heartbeat without starting worker/poller threads.
+  launcher = Sidekiq::Launcher.new(config, embedded: true)
+  job = {"class" => "SmokeJob", "jid" => SecureRandom.hex(12), "args" => ["working"], "queue" => queue}
+  Sidekiq::Processor::WORK_STATE.set(worker_tid, {queue: queue, payload: Sidekiq.dump_json(job), run_at: Time.now.to_i})
+  launcher.heartbeat
+  process = Sidekiq::ProcessSet[launcher.identity]
+  abort "Process heartbeat missing" unless process && process.identity == launcher.identity && process["busy"] == 1
+  config.redis do |conn|
+    abort "Process heartbeat missing expiry" unless conn.call("PTTL", launcher.identity) > 0
+    state = conn.hgetall("#{launcher.identity}:work")
+    abort "Worker heartbeat missing" unless state.keys == [worker_tid]
+    work = Sidekiq::Work.new(launcher.identity, worker_tid, Sidekiq.load_json(state.fetch(worker_tid)))
+    abort "Worker payload changed" unless work.queue == queue && work.job.jid == job["jid"] && work.job.args == ["working"]
+    abort "Worker heartbeat missing expiry" unless conn.call("PTTL", "#{launcher.identity}:work") > 0
+  end
+  # Both APIs enumerate registrations with SSCAN before fetching hash fields.
+  processes = Sidekiq::ProcessSet.new(false).to_a
+  listed = processes.find { |entry| entry.identity == launcher.identity }
+  abort "Process enumeration failed" unless listed && listed["busy"] == 1 && listed["concurrency"] == config.total_concurrency
+  workers = Sidekiq::WorkSet.new
+  entries = workers.to_a
+  active = entries.find { |identity, tid, _| identity == launcher.identity && tid == worker_tid }
+  abort "Worker enumeration failed" unless active && active.last.job.jid == job["jid"] && active.last.queue == queue
+  abort "Worker count failed" unless workers.size == 1
+  found = workers.find_work(job["jid"])
+  abort "Worker lookup failed" unless found && found.thread_id == worker_tid
+
+  config.redis do |conn|
+    conn.sadd("processes", stale_identity)
+    # Reset Sidekiq's cleanup throttle so this test also works on repeat runs.
+    conn.call("DEL", "process_cleanup")
+  end
+  registry = Sidekiq::ProcessSet.new
+  abort "Live process lost during cleanup" unless registry.any? { |entry| entry.identity == launcher.identity }
+  config.redis do |conn|
+    abort "Stale process not pruned" unless conn.sismember("processes", stale_identity) == 0
+  end
+  puts "SSCAN verified: process/worker enumeration, worker lookup and stale-process cleanup"
+
+  Sidekiq::Processor::WORK_STATE.delete(worker_tid)
+  launcher.heartbeat
+  process = Sidekiq::ProcessSet[launcher.identity]
+  abort "Idle heartbeat incorrect" unless process && process["busy"] == 0
+  config.redis do |conn|
+    abort "Idle worker hash not removed" unless conn.call("EXISTS", "#{launcher.identity}:work") == 0
+  end
+  abort "Idle worker still enumerated" unless Sidekiq::WorkSet.new.to_a.empty? && Sidekiq::WorkSet.new.size == 0
+  puts "Hashes verified: launcher heartbeat, process lookup, worker state and idle cleanup"
+ensure
+  Sidekiq::Processor::WORK_STATE.delete(worker_tid)
+  config.redis do |conn|
+    conn.srem("processes", stale_identity)
+    if launcher
+      conn.call("DEL", launcher.identity, "#{launcher.identity}:work", "#{launcher.identity}-signals")
+      conn.call("SREM", "processes", launcher.identity)
+    end
+    unless scheduled_members.empty?
+      conn.call("ZREM", "schedule", *scheduled_members)
+      conn.call("ZREM", "dead", *scheduled_members)
+    end
     conn.call("DEL", "queue:#{queue}")
     conn.call("SREM", "queues", queue)
   end

@@ -1,7 +1,7 @@
 use crate::resp::Reply::{self, *};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex, RwLock},
     time::{Duration, Instant},
 };
 use tokio::sync::Notify;
@@ -9,8 +9,9 @@ use tokio::sync::Notify;
 type Data = Vec<u8>;
 enum Value {
     String(Data),
+    Hash(crate::hash::Hash),
     List(VecDeque<Data>),
-    Set(HashSet<Data>),
+    Set(crate::set::Set),
     SortedSet(crate::sorted_set::SortedSet),
 }
 struct Entry {
@@ -37,6 +38,7 @@ struct Database {
 pub struct Store(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
+    execution: RwLock<()>,
     databases: [Database; 16],
     scripts: crate::scripts::ScriptCache,
 }
@@ -59,8 +61,40 @@ fn deadline(now: Instant, n: i64, ms: bool) -> Option<Instant> {
 fn index(i: i64, len: usize) -> i64 {
     if i < 0 { len as i64 + i } else { i }
 }
+// Only constructed while the store's execution gate is held. This lets EXEC
+// reuse ordinary dispatch without reacquiring the gate for each queued command.
+pub(crate) struct Commands<'a> {
+    store: &'a Store,
+    now: Instant,
+}
+impl Commands<'_> {
+    pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
+        self.store.execute(db, cmd, a, self.now)
+    }
+}
 impl Store {
+    pub(crate) fn with_commands<T>(
+        &self,
+        transaction: bool,
+        f: impl FnOnce(&Commands<'_>) -> T,
+    ) -> T {
+        if transaction {
+            let _gate = self.0.execution.write().unwrap();
+            f(&Commands {
+                store: self,
+                now: Instant::now(),
+            })
+        } else {
+            let _gate = self.0.execution.read().unwrap();
+            f(&Commands {
+                store: self,
+                now: Instant::now(),
+            })
+        }
+    }
+
     pub fn purge(&self) {
+        let _gate = self.0.execution.read().unwrap();
         for db in self.0.databases.iter() {
             let now = Instant::now();
             db.keys.lock().unwrap().retain(|_, v| v.live(now));
@@ -86,6 +120,7 @@ impl Store {
         loop {
             let changed = self.0.databases[db].changed.notified();
             {
+                let _gate = self.0.execution.read().unwrap();
                 let db = &self.0.databases[db];
                 let mut map = db.keys.lock().unwrap();
                 let now = Instant::now();
@@ -105,7 +140,7 @@ impl Store {
         }
     }
 
-    pub(crate) fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
+    fn execute(&self, db: usize, cmd: &[u8], a: &[&[u8]], now: Instant) -> Reply<'static> {
         if cmd == b"SCRIPT" {
             return self.0.scripts.execute(a);
         }
@@ -134,7 +169,6 @@ impl Store {
             }
             let db = &self.0.databases[db];
             let mut map = db.keys.lock().unwrap();
-            let now = Instant::now();
             // Reuse the command behavior, including expiry, bounds and errors,
             // while holding one lock across both operations. Never await here.
             return match Self::locked(
@@ -157,7 +191,27 @@ impl Store {
         }
         let db = &self.0.databases[db];
         let mut map = db.keys.lock().unwrap();
-        let now = Instant::now();
+        if cmd == b"BRPOP" {
+            let Some((timeout, keys)) = a.split_last().filter(|(_, keys)| !keys.is_empty()) else {
+                return SYNTAX;
+            };
+            if std::str::from_utf8(timeout)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .and_then(|n| Duration::try_from_secs_f64(n).ok())
+                .is_none()
+            {
+                return Error("ERR invalid timeout");
+            }
+            for &key in keys {
+                match Self::locked(db, &mut map, now, b"RPOP", &[key]) {
+                    Null => (),
+                    Error(e) => return Error(e),
+                    job => return Array(vec![Owned(key.to_vec()), job]),
+                }
+            }
+            return NullArray;
+        }
         Self::locked(db, &mut map, now, cmd, a)
     }
 
@@ -171,6 +225,10 @@ impl Store {
         if cmd == b"FLUSHDB" && a.is_empty() {
             map.clear();
             return OK;
+        }
+        let hash = crate::hash::arity(cmd, a.len() + 1);
+        if let Some(error) = crate::hash::input_error(cmd, a) {
+            return error;
         }
         let arity_error = match cmd {
             b"ZADD" if a.len() < 3 => Some("ERR wrong number of arguments for 'zadd' command"),
@@ -191,6 +249,17 @@ impl Store {
         if let Some(error) = arity_error {
             return Error(error);
         }
+        let scan = if cmd == b"SSCAN" {
+            if a.len() < 2 {
+                return Error("ERR wrong number of arguments for 'sscan' command");
+            }
+            match crate::set::cursor(a[1]) {
+                Ok(scan) => Some(scan),
+                Err(error) => return error,
+            }
+        } else {
+            None
+        };
         let Some(&k) = a.first() else {
             return SYNTAX;
         };
@@ -205,6 +274,30 @@ impl Store {
             }
         } else {
             expire(k);
+        }
+        if let Some(scan) = scan {
+            return match map.get(k).map(|e| &e.value) {
+                None => crate::set::Scan::empty_reply(),
+                Some(Value::Set(set)) => match crate::set::Scan::parse(scan, &a[2..]) {
+                    Ok(scan) => set.scan(&scan),
+                    Err(error) => error,
+                },
+                Some(_) => WRONG,
+            };
+        }
+        if hash == Some(true) {
+            let mut empty = Entry::new(Value::Hash(Default::default()));
+            let entry = map.get_mut(k).unwrap_or(&mut empty);
+            let Value::Hash(fields) = &mut entry.value else {
+                return WRONG;
+            };
+            let reply = fields.execute(cmd, &a[1..]);
+            if fields.is_empty() {
+                map.remove(k);
+            } else if !map.contains_key(k) {
+                map.insert(k.to_vec(), empty);
+            }
+            return reply;
         }
         if matches!(
             cmd,
@@ -229,6 +322,20 @@ impl Store {
             }
             return reply;
         }
+        if matches!(cmd, b"EXPIRE" | b"PEXPIRE") && a.len() > 3 {
+            if a[2..].iter().any(|o| o.eq_ignore_ascii_case(b"NX"))
+                && a[2..].iter().any(|o| {
+                    o.eq_ignore_ascii_case(b"XX")
+                        || o.eq_ignore_ascii_case(b"GT")
+                        || o.eq_ignore_ascii_case(b"LT")
+                })
+            {
+                return Error(
+                    "ERR NX and XX, GT or LT options at the same time are not compatible",
+                );
+            }
+            return SYNTAX;
+        }
         match (cmd, a.len()) {
             (b"DEL" | b"UNLINK", _) => {
                 Integer(a.iter().filter(|&&key| map.remove(key).is_some()).count() as i64)
@@ -239,6 +346,7 @@ impl Store {
             (b"TYPE", 1) => Simple(match map.get(k).map(|e| &e.value) {
                 None => "none",
                 Some(Value::String(_)) => "string",
+                Some(Value::Hash(_)) => "hash",
                 Some(Value::List(_)) => "list",
                 Some(Value::Set(_)) => "set",
                 Some(Value::SortedSet(_)) => "zset",
@@ -313,7 +421,8 @@ impl Store {
                 );
                 OK
             }
-            (b"MSET", n) if n % 2 == 0 => {
+            (b"MSET", n) if n % 2 != 0 => Error("ERR wrong number of arguments for 'mset' command"),
+            (b"MSET", _) => {
                 for pair in a.as_chunks::<2>().0 {
                     map.insert(
                         pair[0].to_vec(),
@@ -353,12 +462,14 @@ impl Store {
             (b"SADD", 2..) => {
                 let e = map
                     .entry(k.to_vec())
-                    .or_insert_with(|| Entry::new(Value::Set(HashSet::new())));
+                    .or_insert_with(|| Entry::new(Value::Set(Default::default())));
                 let Value::Set(s) = &mut e.value else {
                     return WRONG;
                 };
                 let old = s.len();
-                s.extend(a[1..].iter().map(|x| x.to_vec()));
+                for member in &a[1..] {
+                    s.insert(member);
+                }
                 Integer((s.len() - old) as i64)
             }
             (b"SMEMBERS" | b"SCARD", 1) | (b"SISMEMBER", 2) | (b"SREM", 2..) => {
