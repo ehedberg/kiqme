@@ -25,10 +25,7 @@ struct Op {
     overflow: Overflow,
 }
 pub(crate) struct Bitfield(Vec<Op>);
-fn integer(b: &[u8]) -> Option<i64> {
-    let n = std::str::from_utf8(b).ok()?.parse::<i64>().ok()?;
-    (n.to_string().as_bytes() == b).then_some(n)
-}
+use crate::command::integer;
 impl Bitfield {
     pub(crate) fn parse(a: &[&[u8]], readonly: bool) -> Result<Self, Reply<'static>> {
         let mut ops = vec![];
@@ -94,6 +91,15 @@ impl Bitfield {
     pub(crate) fn writes(&self) -> bool {
         self.0.iter().any(|op| !matches!(op.action, Action::Get))
     }
+    pub(crate) fn read(&self, data: &[u8]) -> Reply<'static> {
+        debug_assert!(!self.writes());
+        Array(
+            self.0
+                .iter()
+                .map(|op| Integer(op.read(data) as i64))
+                .collect(),
+        )
+    }
     pub(crate) fn execute(&self, data: &mut Vec<u8>) -> Reply<'static> {
         // Reserve before executing so allocation failure cannot partially apply a command.
         let required = self
@@ -108,20 +114,7 @@ impl Bitfield {
         }
         let mut replies = vec![];
         for op in &self.0 {
-            let mut raw = 0u64;
-            for bit in 0..op.width as usize {
-                let pos = op.offset + bit;
-                raw = (raw << 1)
-                    | u64::from(
-                        data.get(pos / 8)
-                            .is_some_and(|v| v & (1 << (7 - pos % 8)) != 0),
-                    );
-            }
-            let old = if op.signed && raw & (1u64 << (op.width - 1)) != 0 {
-                i128::from(raw) - (1i128 << op.width)
-            } else {
-                i128::from(raw)
-            };
+            let old = op.read(data);
             if matches!(op.action, Action::Get) {
                 replies.push(Integer(old as i64));
                 continue;
@@ -187,5 +180,24 @@ impl Bitfield {
             replies.push(Integer(if is_set { old as i64 } else { result as i64 }));
         }
         Array(replies)
+    }
+}
+
+impl Op {
+    fn read(&self, data: &[u8]) -> i128 {
+        let mut raw = 0u64;
+        for bit in 0..self.width as usize {
+            let pos = self.offset + bit;
+            raw = (raw << 1)
+                | u64::from(
+                    data.get(pos / 8)
+                        .is_some_and(|v| v & (1 << (7 - pos % 8)) != 0),
+                );
+        }
+        if self.signed && raw & (1u64 << (self.width - 1)) != 0 {
+            i128::from(raw) - (1i128 << self.width)
+        } else {
+            i128::from(raw)
+        }
     }
 }

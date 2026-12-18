@@ -73,6 +73,18 @@ fn reply_versions() {
     reply.encode(V3, &mut buf).unwrap();
     assert_eq!(buf, b"%1\r\n$1\r\nk\r\n~4\r\n#t\r\n,1.5\r\n_\r\n_\r\n");
     assert!(Simple("bad\r\n").encode(V3, &mut buf).is_err());
+    for protocol in [V2, V3] {
+        buf.clear();
+        OwnedError("ERR Unsupported option INVALID".to_owned())
+            .encode(protocol, &mut buf)
+            .unwrap();
+        assert_eq!(buf, b"-ERR Unsupported option INVALID\r\n");
+        assert!(
+            OwnedError("bad\r\n".to_owned())
+                .encode(protocol, &mut buf)
+                .is_err()
+        );
+    }
 }
 
 #[tokio::test]

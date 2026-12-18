@@ -26,10 +26,7 @@ pub(crate) fn score(b: &[u8]) -> Option<f64> {
     };
     (!n.is_nan()).then_some(n)
 }
-fn integer(b: &[u8]) -> Option<i64> {
-    let n = std::str::from_utf8(b).ok()?.parse::<i64>().ok()?;
-    (n.to_string().as_bytes() == b).then_some(n)
-}
+use crate::command::integer;
 fn bound(b: &[u8]) -> Option<(f64, bool)> {
     let exclusive = b.first() == Some(&b'(');
     Some((score(if exclusive { &b[1..] } else { b })?, exclusive))
@@ -55,22 +52,186 @@ impl SortedSet {
         self.0.is_empty()
     }
 
-    pub(crate) fn execute(&mut self, cmd: &[u8], a: &[&[u8]]) -> Reply<'static> {
-        match cmd {
-            b"ZINCRBY" => {
-                let Some(delta) = score(a[0]) else {
-                    return FLOAT;
+    fn select(&self, mode: RangeMode, a: &[&[u8]]) -> Result<Selection, Reply<'static>> {
+        let mut byscore = matches!(mode, RangeMode::Score);
+        let (mut rev, mut withscores) = (false, false);
+        let mut limit = None;
+        let mut pos = 2;
+        while pos < a.len() {
+            if !matches!(mode, RangeMode::Read) {
+                return Err(SYNTAX);
+            }
+            match a[pos].to_ascii_uppercase().as_slice() {
+                b"BYSCORE" => byscore = true,
+                b"REV" => rev = true,
+                b"WITHSCORES" => withscores = true,
+                b"LIMIT" if pos + 2 < a.len() => {
+                    let (Some(offset), Some(count)) = (integer(a[pos + 1]), integer(a[pos + 2]))
+                    else {
+                        return Err(INTEGER);
+                    };
+                    limit = Some((offset, count));
+                    pos += 2;
+                }
+                _ => return Err(SYNTAX),
+            }
+            pos += 1;
+        }
+        if limit.is_some() && !byscore {
+            return Err(Error(
+                "ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX",
+            ));
+        }
+        let mut rows = self.ordered(rev);
+        if byscore {
+            let (Some(mut lo), Some(mut hi)) = (bound(a[0]), bound(a[1])) else {
+                return Err(Error("ERR min or max is not a float"));
+            };
+            if rev {
+                std::mem::swap(&mut lo, &mut hi);
+            }
+            rows.retain(|(_, n)| {
+                (*n > lo.0 || (!lo.1 && *n == lo.0)) && (*n < hi.0 || (!hi.1 && *n == hi.0))
+            });
+            if let Some((offset, count)) = limit {
+                rows = if offset < 0 {
+                    vec![]
+                } else {
+                    rows.into_iter()
+                        .skip(offset as usize)
+                        .take(if count < 0 {
+                            usize::MAX
+                        } else {
+                            count as usize
+                        })
+                        .collect()
                 };
-                let result = self.0.get(a[1]).map_or(delta, |old| old + delta);
+            }
+        } else {
+            let (Some(start), Some(stop)) = (integer(a[0]), integer(a[1])) else {
+                return Err(INTEGER);
+            };
+            let len = rows.len() as i64;
+            let rank = |n: i64| if n < 0 { len + n } else { n };
+            let start = rank(start).max(0) as usize;
+            let end = rank(stop).saturating_add(1).clamp(0, len) as usize;
+            rows = rows
+                .into_iter()
+                .skip(start)
+                .take(end.saturating_sub(start))
+                .collect();
+        }
+        Ok((rows, withscores))
+    }
+    fn ordered(&self, reverse: bool) -> Vec<(Vec<u8>, f64)> {
+        let mut rows: Vec<_> = self.0.iter().map(|(m, n)| (m.clone(), *n)).collect();
+        rows.sort_unstable_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.cmp(b)));
+        if reverse {
+            rows.reverse();
+        }
+        rows
+    }
+}
+
+type Selection = (Vec<(Vec<u8>, f64)>, bool);
+pub(crate) enum RangeMode {
+    Read,
+    Rank,
+    Score,
+}
+pub(crate) enum Read<'a> {
+    Card,
+    Range(&'a [&'a [u8]]),
+}
+pub(crate) enum Write<'a> {
+    Add(&'a [&'a [u8]]),
+    Increment {
+        delta: f64,
+        member: &'a [u8],
+    },
+    Remove(&'a [&'a [u8]]),
+    PopMin(&'a [&'a [u8]]),
+    RemoveRange {
+        mode: RangeMode,
+        args: &'a [&'a [u8]],
+    },
+}
+pub(crate) fn parse<'a>(
+    cmd: &[u8],
+    a: &'a [&'a [u8]],
+) -> crate::command::Parsed<'a, crate::command::Access<Read<'a>, Write<'a>>> {
+    use crate::command::Access;
+    let error = match cmd {
+        b"ZINCRBY" if a.len() != 3 => Some("ERR wrong number of arguments for 'zincrby' command"),
+        b"ZADD" if a.len() < 3 => Some("ERR wrong number of arguments for 'zadd' command"),
+        b"ZCARD" if a.len() != 1 => Some("ERR wrong number of arguments for 'zcard' command"),
+        b"ZRANGE" if a.len() < 3 => Some("ERR wrong number of arguments for 'zrange' command"),
+        b"ZREM" if a.len() < 2 => Some("ERR wrong number of arguments for 'zrem' command"),
+        b"ZPOPMIN" if a.is_empty() || a.len() > 2 => {
+            Some("ERR wrong number of arguments for 'zpopmin' command")
+        }
+        b"ZREMRANGEBYRANK" if a.len() != 3 => {
+            Some("ERR wrong number of arguments for 'zremrangebyrank' command")
+        }
+        b"ZREMRANGEBYSCORE" if a.len() != 3 => {
+            Some("ERR wrong number of arguments for 'zremrangebyscore' command")
+        }
+        _ => None,
+    };
+    if let Some(error) = error {
+        return Some(Err(Error(error)));
+    }
+    let op = match cmd {
+        b"ZCARD" => Access::Read(Read::Card),
+        b"ZRANGE" => Access::Read(Read::Range(&a[1..])),
+        b"ZADD" => Access::Write(Write::Add(&a[1..])),
+        b"ZINCRBY" => match score(a[1]) {
+            Some(delta) => Access::Write(Write::Increment {
+                delta,
+                member: a[2],
+            }),
+            None => return Some(Err(FLOAT)),
+        },
+        b"ZREM" => Access::Write(Write::Remove(&a[1..])),
+        b"ZPOPMIN" => Access::Write(Write::PopMin(&a[1..])),
+        b"ZREMRANGEBYRANK" => Access::Write(Write::RemoveRange {
+            mode: RangeMode::Rank,
+            args: &a[1..],
+        }),
+        b"ZREMRANGEBYSCORE" => Access::Write(Write::RemoveRange {
+            mode: RangeMode::Score,
+            args: &a[1..],
+        }),
+        _ => return None,
+    };
+    Some(Ok((a[0], op)))
+}
+impl Read<'_> {
+    pub(crate) fn execute(self, set: &SortedSet) -> Reply<'static> {
+        match self {
+            Self::Card => Integer(set.0.len() as i64),
+            Self::Range(a) => match set.select(RangeMode::Read, a) {
+                Err(error) => error,
+                Ok((rows, true)) => Scored(rows),
+                Ok((rows, false)) => Array(rows.into_iter().map(|(m, _)| Owned(m)).collect()),
+            },
+        }
+    }
+}
+impl Write<'_> {
+    pub(crate) fn execute(self, set: &mut SortedSet) -> Reply<'static> {
+        match self {
+            Self::Increment { delta, member } => {
+                let result = set.0.get(member).map_or(delta, |old| old + delta);
                 if result.is_nan() {
                     return Error("ERR resulting score is not a number (NaN)");
                 }
                 // Redis normalizes stored zero but preserves the result's sign.
-                self.0
-                    .insert(a[1].to_vec(), if result == 0.0 { 0.0 } else { result });
+                set.0
+                    .insert(member.to_vec(), if result == 0.0 { 0.0 } else { result });
                 Double(result)
             }
-            b"ZADD" => {
+            Self::Add(a) => {
                 let mut pos = 0;
                 let (mut nx, mut xx, mut ch) = (false, false, false);
                 while let Some(v) = a.get(pos) {
@@ -101,20 +262,19 @@ impl SortedSet {
                 };
                 let mut count = 0;
                 for (p, n) in pairs.as_chunks::<2>().0.iter().zip(scores) {
-                    let old = self.0.get(p[1]).copied();
+                    let old = set.0.get(p[1]).copied();
                     if (nx && old.is_some()) || (xx && old.is_none()) {
                         continue;
                     }
                     count += i64::from(old.is_none() || (ch && old != Some(n)));
-                    self.0.insert(p[1].to_vec(), if n == 0.0 { 0.0 } else { n });
+                    set.0.insert(p[1].to_vec(), if n == 0.0 { 0.0 } else { n });
                 }
                 Integer(count)
             }
-            b"ZCARD" if a.is_empty() => Integer(self.0.len() as i64),
-            b"ZREM" if !a.is_empty() => {
-                Integer(a.iter().filter(|&&m| self.0.remove(m).is_some()).count() as i64)
+            Self::Remove(a) => {
+                Integer(a.iter().filter(|&&m| set.0.remove(m).is_some()).count() as i64)
             }
-            b"ZPOPMIN" if a.len() <= 1 => {
+            Self::PopMin(a) => {
                 let Some(count) = a
                     .first()
                     .map_or(Some(1), |v| integer(v))
@@ -122,106 +282,26 @@ impl SortedSet {
                 else {
                     return INTEGER;
                 };
-                let rows = self
+                let rows = set
                     .ordered(false)
                     .into_iter()
                     .take(count as usize)
                     .collect::<Vec<_>>();
                 for (member, _) in &rows {
-                    self.0.remove(member);
+                    set.0.remove(member);
                 }
                 Scored(rows)
             }
-            b"ZRANGE" | b"ZREMRANGEBYRANK" | b"ZREMRANGEBYSCORE" if a.len() >= 2 => {
-                let mut byscore = cmd == b"ZREMRANGEBYSCORE";
-                let (mut rev, mut withscores) = (false, false);
-                let mut limit = None;
-                let mut pos = 2;
-                while pos < a.len() {
-                    if cmd != b"ZRANGE" {
-                        return SYNTAX;
-                    }
-                    match a[pos].to_ascii_uppercase().as_slice() {
-                        b"BYSCORE" => byscore = true,
-                        b"REV" => rev = true,
-                        b"WITHSCORES" => withscores = true,
-                        b"LIMIT" if pos + 2 < a.len() => {
-                            let (Some(offset), Some(count)) =
-                                (integer(a[pos + 1]), integer(a[pos + 2]))
-                            else {
-                                return INTEGER;
-                            };
-                            limit = Some((offset, count));
-                            pos += 2;
-                        }
-                        _ => return SYNTAX,
-                    }
-                    pos += 1;
+            Self::RemoveRange { mode, args } => {
+                let rows = match set.select(mode, args) {
+                    Ok((rows, _)) => rows,
+                    Err(error) => return error,
+                };
+                for (member, _) in &rows {
+                    set.0.remove(member);
                 }
-                if limit.is_some() && !byscore {
-                    return Error(
-                        "ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX",
-                    );
-                }
-                let mut rows = self.ordered(rev);
-                if byscore {
-                    let (Some(mut lo), Some(mut hi)) = (bound(a[0]), bound(a[1])) else {
-                        return Error("ERR min or max is not a float");
-                    };
-                    if rev {
-                        std::mem::swap(&mut lo, &mut hi);
-                    }
-                    rows.retain(|(_, n)| {
-                        (*n > lo.0 || (!lo.1 && *n == lo.0)) && (*n < hi.0 || (!hi.1 && *n == hi.0))
-                    });
-                    if let Some((offset, count)) = limit {
-                        rows = if offset < 0 {
-                            vec![]
-                        } else {
-                            rows.into_iter()
-                                .skip(offset as usize)
-                                .take(if count < 0 {
-                                    usize::MAX
-                                } else {
-                                    count as usize
-                                })
-                                .collect()
-                        };
-                    }
-                } else {
-                    let (Some(start), Some(stop)) = (integer(a[0]), integer(a[1])) else {
-                        return INTEGER;
-                    };
-                    let len = rows.len() as i64;
-                    let rank = |n: i64| if n < 0 { len + n } else { n };
-                    let start = rank(start).max(0) as usize;
-                    let end = rank(stop).saturating_add(1).clamp(0, len) as usize;
-                    rows = rows
-                        .into_iter()
-                        .skip(start)
-                        .take(end.saturating_sub(start))
-                        .collect();
-                }
-                if cmd != b"ZRANGE" {
-                    for (member, _) in &rows {
-                        self.0.remove(member);
-                    }
-                    Integer(rows.len() as i64)
-                } else if withscores {
-                    Scored(rows)
-                } else {
-                    Array(rows.into_iter().map(|(m, _)| Owned(m)).collect())
-                }
+                Integer(rows.len() as i64)
             }
-            _ => SYNTAX,
         }
-    }
-    fn ordered(&self, reverse: bool) -> Vec<(Vec<u8>, f64)> {
-        let mut rows: Vec<_> = self.0.iter().map(|(m, n)| (m.clone(), *n)).collect();
-        rows.sort_unstable_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.cmp(b)));
-        if reverse {
-            rows.reverse();
-        }
-        rows
     }
 }

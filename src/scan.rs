@@ -177,3 +177,40 @@ fn token(pattern: &[u8], p: usize, byte: u8) -> Option<(usize, bool)> {
     }
     Some((p, matched != negate))
 }
+
+pub(crate) enum CollectionKind {
+    Set,
+    Hash,
+    SortedSet,
+}
+pub(crate) struct Collection<'a> {
+    pub(crate) key: &'a [u8],
+    pub(crate) kind: CollectionKind,
+    cursor: u64,
+    options: &'a [&'a [u8]],
+}
+impl<'a> Collection<'a> {
+    pub(crate) fn parse(cmd: &[u8], a: &'a [&'a [u8]]) -> Result<Self, Reply<'static>> {
+        if a.len() < 2 {
+            return Err(Error(match cmd {
+                b"SSCAN" => "ERR wrong number of arguments for 'sscan' command",
+                b"HSCAN" => "ERR wrong number of arguments for 'hscan' command",
+                _ => "ERR wrong number of arguments for 'zscan' command",
+            }));
+        }
+        Ok(Self {
+            key: a[0],
+            kind: match cmd {
+                b"SSCAN" => CollectionKind::Set,
+                b"HSCAN" => CollectionKind::Hash,
+                _ => CollectionKind::SortedSet,
+            },
+            cursor: cursor(a[1])?,
+            options: &a[2..],
+        })
+    }
+    // Redis validates collection scan options only after existence/type checks.
+    pub(crate) fn options(&self) -> Result<Scan<'a>, Reply<'static>> {
+        Scan::parse(self.cursor, self.options)
+    }
+}

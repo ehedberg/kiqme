@@ -85,3 +85,44 @@ Raw local logs (ignored): `target/benchmarks/list-before-full.txt`,
 `list-after-full.txt`, `list-memory-before-{1,2,3}.txt`,
 `list-memory-after-{1,2,3}.txt` and `list-memory-original.txt`. The baseline
 executable is `target/benchmarks/kiqme-group-before-lists`.
+
+
+## Mutation-boundary refactor follow-up
+
+The review follow-up moved journaling from a command classifier into store
+mutation methods and extracted typed family operations. A matched release-build
+check compared baseline commit `68f731f185dbeaecb8b3adbbdc41ec9995f4a93e` (saved as
+`target/benchmarks/kiqme-pre-store-refactor`) with the working tree. The same
+machine, ext4 directory and command above were used, with fresh files and an
+owned server on port 16380. Tests finished before these sequential runs began.
+All nine million-request benchmark tests completed for both versions, using
+Immediate durability.
+
+| Persistent command | Before, req/s | After, req/s |
+| --- | ---: | ---: |
+| SET | 665,336 | 798,722 |
+| GET | 665,336 | 798,722 |
+| INCR | 398,883 | 399,361 |
+| LPUSH | 60,445 | 60,456 |
+| RPOP | 117,330 | 124,719 |
+| SADD | 999,001 | 999,001 |
+| HSET | 665,779 | 798,722 |
+| ZADD | 797,448 | 798,722 |
+| ZPOPMIN | 999,001 | 998,004 |
+
+Memory list checks again used three alternating million-request trials per
+version, with the same flags and `-t lpush,rpop`, without `--data`.
+
+| Trial | Before RPOP, req/s | After RPOP, req/s |
+| --- | ---: | ---: |
+| 1 | 797,448 | 798,085 |
+| 2 | 798,085 | 796,813 |
+| 3 | 796,178 | 798,085 |
+
+Median memory RPOP is **797,448 before / 798,085 after**. Persistent
+LPUSH is essentially unchanged in this sample; RPOP and INCR also preserve the
+previous improvement. Other rates vary by run, so this is a regression check
+rather than a claim that the refactor improves every command's throughput.
+
+Raw logs: `target/benchmarks/review-before-full.txt`, `review-after-full.txt`,
+`review-memory-before-{1,2,3}.txt` and `review-memory-after-{1,2,3}.txt`.
