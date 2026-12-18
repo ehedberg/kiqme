@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: '1.100.1'
+
+jobs:
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run tests
+        run: cargo test --locked --all-targets
+      - name: Run loopback TCP test
+        run: cargo test --locked --test resp -- --ignored
+
+  sidekiq:
+    name: Sidekiq / ${{ matrix.sidekiq.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        sidekiq:
+          # Known green Sidekiq 8.1.9 reference; update deliberately.
+          - name: baseline
+            ref: 9256a7d9b021845fd2c0d8541e350747a245c81c
+          # Also detect upstream command/script changes on pushes and daily runs.
+          - name: upstream
+            ref: main
+    defaults:
+      run:
+        working-directory: kiqme
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/sidekiq/Gemfile
+      BUNDLE_WITHOUT: load_test:tui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: kiqme
+          persist-credentials: false
+      - name: Check out Sidekiq
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: sidekiq/sidekiq
+          ref: ${{ matrix.sidekiq.ref }}
+          path: sidekiq
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Install Ruby and Sidekiq dependencies
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '4.0.7'
+          working-directory: sidekiq
+          bundler-cache: true
+      - name: Build kiqme
+        run: cargo build --locked
+      - name: Check scheduler source, run both smokes and full Sidekiq suite
+        run: bash ci/sidekiq.sh
+      - name: Retain integration diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sidekiq-${{ matrix.sidekiq.name }}-diagnostics
+          path: kiqme/target/ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7

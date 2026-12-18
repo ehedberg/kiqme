@@ -380,6 +380,51 @@ The full suite's previously recorded green result predates this small cache
 extension; the current Rust checks and extended Ruby smoke are validated
 separately.
 
+**CI milestone implemented.** `.github/workflows/ci.yml` runs on PRs,
+main pushes, workflow_dispatch, and a daily 06:17 UTC schedule. A standalone
+Rust job installs 1.100.1 (including rustfmt/Clippy), then runs fmt, locked
+Clippy/all-target tests and the separate loopback test. Two integration jobs
+use Ruby 4.0.7 and sibling checkouts: baseline Sidekiq commit
+9256a7d9b021845fd2c0d8541e350747a245c81c, and rolling upstream main.
+The main job also runs daily so upstream Lua changes can fail CI without
+a kiqme source change. Jobs have read-only contents permission, disabled
+checkout credential persistence, timeouts, and superseded-run cancellation.
+
+`ci/check_scheduler_scripts.rb` checks the selected Sidekiq constant against
+both exact Lua fixtures before any server work. Unknown source bytes abort
+with their SHA1. `ci/sidekiq.sh` owns a disposable server, checks PING readiness
+and process liveness, runs both Ruby smokes and the full Sidekiq suite, and
+tears down the server through an EXIT trap. It overrides REDIS_URL and rejects
+an occupied port instead of using/killing an existing server. KIQME_CI_PORT
+can select an unused local port (default 6380). Logs go to target/ci-logs;
+console output shows summaries without raw job payloads. Failure artifacts
+retain server/test/worker diagnostics for seven days.
+
+Ruby setup caches the Sidekiq bundle. load_test/tui groups are excluded;
+development stays enabled because Sidekiq's Rakefile requires standard/rake,
+even for the test task. Sidekiq doesn't track Gemfile.lock, so a hosted job
+resolves dependencies from that checkout's Gemfile. Local validation used the
+installed bundle and its existing lock, including for the isolated upstream
+checkout. The first actual GitHub-hosted run still awaits pushing this workflow.
+
+Action pins resolved via the pin-github-actions-to-shas skill's release API
+helper (checked first, then written):
+
+| Action | Initial ref | Release | Commit |
+| --- | --- | --- | --- |
+| actions/checkout | v7 | v7.0.1 | 3d3c42e5aac5ba805825da76410c181273ba90b1 |
+| ruby/setup-ruby | v1 | v1.349.0 | d04e0ade5751d863a3a446549819cebffb0a6973 |
+| actions/upload-artifact | v7 | v7.0.2 | cf430e030ddbb5b0abf93d22962f4752f3646cd9 |
+
+Validation: actionlint, shellcheck, Ruby syntax, action-pin check, all Rust
+checks/TCP test, and source checks for both known versions passed. A deliberately
+unknown source fails. The exact integration script passed both smokes and the
+full suite against baseline and separately cloned upstream main b97c45a18bdfe7d7032a50d860c42fe62ad0f929
+(December 18, 2026). Each suite returned 782 runs, 5656 assertions, 0 failures,
+0 errors and 2 skips. Successful teardown was verified; an injected smoke
+failure also preserved nonzero status/logs and stopped its kiqme process.
+The sibling reference checkout was left unchanged.
+
 Next steps: choose the next goal from real deployment needs rather than test
 error counts. Persistence, broader Lua/transactions (WATCH), performance and
 resource limits remain separate design work.
