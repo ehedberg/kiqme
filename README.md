@@ -4,7 +4,11 @@
 
 Rust 2024 server for exploring Sidekiq Redis compatibility. Run `cargo run`
 to listen on 127.0.0.1:6380. The server accepts pipelined RESP2/3 commands.
-Data lives in memory and is lost on restart. There is no authentication.
+Without `--data`, data lives in memory and is lost on restart. Use
+`cargo run -- --data ./kiqme.redb` for redb-backed persistence. Commits are
+durable before successful replies; EXEC and scheduler operations commit
+atomically. Expiration deadlines survive restarts and include downtime.
+See [storage design, format and limits](docs/storage.md). There is no authentication.
 
 ## Supported command subset
 
@@ -65,10 +69,11 @@ INFO identifies `server_name:kiqme` and the actual `kiqme_version`.
 `redis_version:7.0.0` is explicitly labeled as a Sidekiq minimum-version
 compatibility marker. It does not claim full Redis 7 compatibility. Uptime,
 connection counts and live keyspace counts are measured. Memory fields count
-logical stored bytes (keys, values, hash fields and 8-byte scores), excluding
+logical dataset bytes (keys, values, hash fields and 8-byte scores), excluding
 allocator/container overhead, scripts, connection buffers and transaction
 queues. The memory peak is sampled on INFO calls, not every write.
-There is no eviction or persistence; INFO reports this explicitly. INFO
+There is no eviction. INFO reports whether redb persistence is enabled and
+whether durability is immediate or absent. INFO
 currently visits all stored entries even when selecting a narrow section.
 
 Sorted-set ranges and pops currently sort all members in memory (O(n log n)).
@@ -83,9 +88,10 @@ Pages and cursor values differ from Redis's internal table layout. Members
 present throughout a full scan are visited despite other additions/removals;
 scans are not snapshots. Set membership changes now cost O(log n).
 
-Each database has its own lock. A shared execution gate allows ordinary
-commands to run concurrently and gives EXEC exclusive access across all
-databases, script-cache commands and expiry sweeps. No locks cross async waits.
+Each database has its own lock. In memory mode, a shared execution gate allows
+ordinary commands to run concurrently and gives EXEC exclusive access across
+all databases, script-cache commands and expiry sweeps. Persistent mode
+serializes requests through that gate until the durable commit completes. No locks cross async waits.
 Transaction queues are limited to `--max-frame` aggregate request bytes and
 `--max-args` commands; exceeding either limit aborts the transaction.
 Expired keys are removed on access and
@@ -123,12 +129,14 @@ runs retain a temporary diagnostic worker log. REDIS_URL also applies here.
 The full Sidekiq suite passed against a disposable kiqme server: **782 runs,
 5656 assertions, 0 failures, 0 errors, 2 skips**. The real CLI worker smoke
 also passed. This is compatibility evidence for the exercised paths; full
-Redis compatibility and durability are not provided.
+Redis compatibility is not implied. Durability requires `--data`; it does
+not add reliable worker recovery after a job has been popped.
 
 The Tokio listener uses one task per connection. Defaults are 64 MiB
 per request and 65536 arguments. Override with `--bind`, `--max-frame`
-(bytes) and `--max-args`. Run the optional loopback test with
-`cargo test --test resp -- --ignored`.
+(bytes) and `--max-args`. Run the separate loopback tests with
+`cargo test --test resp -- --ignored` and
+`cargo test --test persistence -- --ignored`.
 
 ```sh
 cargo run -- --version
@@ -141,13 +149,14 @@ cargo test --all-targets
 
 [GitHub Actions](.github/workflows/ci.yml) runs on PRs, pushes to main, manual
 requests and daily at 06:17 UTC. The Rust job uses Rust 1.100.1 and runs fmt,
-Clippy, all tests and the separate TCP test. Integration jobs use Ruby 4.0.7
-and test both the known Sidekiq revision
+Clippy, all tests (including SIGKILL recovery) and both separate TCP tests. Integration jobs use Ruby 4.0.7
+and test both storage modes against the known Sidekiq revision
 `9256a7d9b021845fd2c0d8541e350747a245c81c` and upstream `main`.
 The rolling job catches upstream changes even without a kiqme commit.
 
 Each integration job checks out kiqme and Sidekiq as siblings, installs the
-Sidekiq bundle, builds kiqme, then runs [ci/sidekiq.sh](ci/sidekiq.sh). It
+Sidekiq bundle, builds kiqme, then runs [ci/sidekiq.sh](ci/sidekiq.sh). Persistent jobs create a fresh redb
+file under `target/ci-logs/tmp/`; memory jobs omit `--data`. It
 first checks Sidekiq's scheduler source against the two explicit Lua fixtures;
 an unknown source fails with its SHA1 and requires review. It then starts a
 fresh kiqme process, runs both Ruby smokes and `bundle exec rake test` from
@@ -160,6 +169,7 @@ To reproduce locally with Sidekiq's gems installed:
 cargo build --locked
 # Use an unused port; the script overrides REDIS_URL for its disposable server.
 KIQME_CI_PORT=16380 bash ci/sidekiq.sh
+KIQME_CI_PORT=16380 KIQME_CI_STORAGE=persistent bash ci/sidekiq.sh
 ```
 
 The script uses the Ruby/Bundler on PATH and the sibling Sidekiq Gemfile.

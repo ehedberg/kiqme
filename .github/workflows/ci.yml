@@ -38,16 +38,19 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --locked --all-targets
-      - name: Run loopback TCP test
-        run: cargo test --locked --test resp -- --ignored
+      - name: Run loopback TCP tests
+        run: |
+          cargo test --locked --test resp -- --ignored
+          cargo test --locked --test persistence -- --ignored
 
   sidekiq:
-    name: Sidekiq / ${{ matrix.sidekiq.name }}
+    name: Sidekiq / ${{ matrix.sidekiq.name }} / ${{ matrix.storage }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
+        storage: [memory, persistent]
         sidekiq:
           # Known green Sidekiq 8.1.9 reference; update deliberately.
           - name: baseline
@@ -61,6 +64,7 @@ jobs:
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/sidekiq/Gemfile
       BUNDLE_WITHOUT: load_test:tui
+      KIQME_CI_STORAGE: ${{ matrix.storage }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +95,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sidekiq-${{ matrix.sidekiq.name }}-diagnostics
+          name: sidekiq-${{ matrix.sidekiq.name }}-${{ matrix.storage }}-diagnostics
           path: kiqme/target/ci-logs/
           if-no-files-found: ignore
           retention-days: 7

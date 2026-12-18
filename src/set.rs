@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // Stable hash buckets let scans advance without positional cursors skipping
 // surviving members when earlier members are removed. Collisions stay together.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Set {
     buckets: BTreeMap<u64, BTreeSet<Vec<u8>>>,
     len: usize,

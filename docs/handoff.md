@@ -14,8 +14,9 @@ metrics and process/worker API enumeration without starting worker threads.
 `examples/sidekiq_worker_smoke.rb` separately boots the actual Sidekiq CLI,
 waits for process registration, executes a real Ruby job, verifies its JID
 and result, requests graceful TERM shutdown, and checks acknowledgement,
-processed-stat flushing and registration cleanup. Full Redis behavior and
-durability are not implied by this result.
+processed-stat flushing and registration cleanup. Full Redis behavior and reliable worker recovery are not implied by this
+result. Optional redb-backed durability is now implemented with `--data PATH`;
+see [the storage design](storage.md) and the persistence milestone below.
 
 The [README](../README.md) lists the implemented command subset. The initial
 checkout was on main with no commits at this checkpoint. A fresh clone
@@ -33,10 +34,12 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 cargo test --test resp -- --ignored
+cargo test --test persistence -- --ignored
 cargo run
 ```
 
-The regular Rust suite now has 60 passing tests and one ignored TCP test.
+The regular Rust suite now has 74 passing tests and two ignored loopback
+TCP tests; both explicit ignored-test runs also pass.
 The explicit ignored test binds an ephemeral loopback port. In another
 terminal, with the server listening on its default 127.0.0.1:6380, run
 
@@ -405,7 +408,8 @@ development stays enabled because Sidekiq's Rakefile requires standard/rake,
 even for the test task. Sidekiq doesn't track Gemfile.lock, so a hosted job
 resolves dependencies from that checkout's Gemfile. Local validation used the
 installed bundle and its existing lock, including for the isolated upstream
-checkout. The first actual GitHub-hosted run still awaits pushing this workflow.
+checkout. Eric subsequently committed/pushed the workflow and confirmed green hosted CI;
+the persistence extension described below awaits its own push.
 
 Action pins resolved via the pin-github-actions-to-shas skill's release API
 helper (checked first, then written):
@@ -425,8 +429,70 @@ full suite against baseline and separately cloned upstream main b97c45a18bdfe7d7
 failure also preserved nonzero status/logs and stopped its kiqme process.
 The sibling reference checkout was left unchanged.
 
+**redb persistence milestone implemented.** `--data PATH` opens/creates one
+redb 5.0.1 database file. Omitting it preserves in-memory mode. The parent
+directory must exist, invalid/unsupported files fail startup, and a second
+writer cannot open the same file. Opening checks redb integrity, validates
+application records/schema, reconstructs the full working set and durably
+removes expired keys before accepting connections. [storage.md](storage.md)
+describes the format and failure/durability policy.
+
+The on-disk schema has version 1 and stores one metadata record per Redis key,
+raw string records, and separate records per list element/hash field/set member/
+sorted-set member. List elements have stable signed 128-bit positions, so a
+push/pop doesn't rewrite surviving disk records. Absolute Unix-epoch nanosecond
+expiry replaces monotonic-only deadlines; downtime counts toward TTL and
+updates retain the original deadline. BRPOP timeouts stay monotonic. Script
+caches, client state and queued/unexecuted transactions remain ephemeral.
+
+Persistent requests run on Tokio blocking workers. The execution gate stays
+exclusive from before-image capture through redb Immediate commit and rollback
+handling. Single commands, native scheduler operations, BRPOP pops and whole
+cross-DB EXEC batches commit before output is released. Successful operations
+in an EXEC with runtime command errors still commit together, matching Redis.
+A storage/serialization/commit error drops the reply, restores before-images,
+wakes blocked consumers and marks the store unavailable until reopen, avoiding
+continued service from possibly uncertain disk/cache state. No write-behind or
+in-memory fallback is used. Failure after a durable commit can leave the caller
+uncertain; restarting recovers the committed redb state.
+
+INFO now reports engine and durability with kiqme_persistence_enabled,
+kiqme_storage_engine and kiqme_durability. Its memory fields still measure
+logical dataset payload, not disk size or total allocator/cache overhead.
+
+Current limits: the complete dataset is resident in RAM; persistent reads and
+writes serialize through the execution gate. Mutations clone/diff touched
+collections in memory, so preparing a queue push/pop is still O(queue size)
+even though its disk update touches only the affected records. Startup and
+expiry sweeping visit the working set. No group commit, backup/migration tool,
+replication or compaction command is provided. New multikey commands or new
+read-side mutations must update Commands::capture's affected-key resolution;
+keep this in sync alongside transaction arity metadata.
+
+Recovery tests cover every type and binary identities, duplicate list items,
+TTL downtime/PERSIST, deletions/FLUSHDB, SELECT, EXEC runtime errors, discarded
+queues, scheduler/BRPOP removal and ephemeral script caches. Real Unix child
+processes are SIGKILLed after acknowledgements and while looping cross-database
+EXECs; recovered batches are all-or-nothing. The separate loopback test boots
+the actual executable with --data, kills it, restarts and reads an acknowledged
+write. Unit tests check per-entry record diffs, rollback/fail-closed commit
+failure and waking blocked consumers. Unknown schemas/malformed records and
+invalid files are rejected without resetting data.
+
+Validation: formatting, Clippy, 74 regular Rust tests and both separate TCP
+checks pass. The baseline Sidekiq suite passes in memory mode and redb mode,
+and the isolated upstream b97c45a checkout also passes in redb mode. Every run
+returned 782 runs, 5656 assertions, zero failures/errors and two skips. Both Ruby
+smokes, including real worker execution, pass in persistent mode. The CI matrix
+now tests baseline/upstream × memory/persistent (four integration jobs), with
+separate artifact names and fresh redb files under target/ci-logs/tmp. The Rust
+job also runs the separate CLI persistence recovery test. Hosted CI for these
+changes awaits pushing.
+
 Next steps: choose the next goal from real deployment needs rather than test
-error counts. Persistence, broader Lua/transactions (WATCH), performance and
-resource limits remain separate design work.
+error counts. Storage performance/group commit, backup/migration policy,
+broader Lua/transactions (WATCH), and resource limits remain separate design
+work. Durable queue storage does not itself recover BasicFetch jobs already
+removed by a worker.
 Worker startup and single-job execution are now verified as described above;
 more demanding workloads and failure recovery still need targeted coverage.

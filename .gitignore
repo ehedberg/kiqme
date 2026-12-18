@@ -1,2 +1,4 @@
 /target/
 /sidekiq-commands.log
+
+/kiqme.redb

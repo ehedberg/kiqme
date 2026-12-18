@@ -5,6 +5,7 @@ use tokio::net::TcpListener;
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let mut limits = Limits::default();
+    let mut data = None;
     let mut addr = "127.0.0.1:6380".to_string();
     let mut args = env::args().skip(1);
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid arguments, try --help");
@@ -15,9 +16,12 @@ async fn main() -> io::Result<()> {
                 return Ok(());
             }
             "-h" | "--help" => {
-                println!("Usage: kiqme [--bind HOST:PORT] [--max-frame BYTES] [--max-args COUNT]");
+                println!(
+                    "Usage: kiqme [--bind HOST:PORT] [--max-frame BYTES] [--max-args COUNT] [--data PATH]"
+                );
                 return Ok(());
             }
+            "--data" => data = Some(args.next().ok_or_else(invalid)?),
             "--bind" => addr = args.next().ok_or_else(invalid)?,
             "--max-frame" | "--max-args" => {
                 let n = args
@@ -34,14 +38,24 @@ async fn main() -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
+    let store = if let Some(path) = data {
+        tokio::task::spawn_blocking(move || kiqme::store::Store::open(path))
+            .await
+            .map_err(io::Error::other)??
+    } else {
+        kiqme::store::Store::default()
+    };
     let listener = TcpListener::bind(addr).await?;
     eprintln!("kiqme listening on {}", listener.local_addr()?);
-    let store = kiqme::store::Store::default();
     let cleaner = store.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            cleaner.purge();
+            let cleaner = cleaner.clone();
+            match tokio::task::spawn_blocking(move || cleaner.purge()).await {
+                Ok(Ok(())) => (),
+                failure => eprintln!("expiry sweep failed: {failure:?}"),
+            }
         }
     });
     for id in 1i64.. {

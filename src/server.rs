@@ -55,6 +55,123 @@ fn dispatch<'a>(
     }
 }
 
+#[derive(Default)]
+struct ConnectionState {
+    db: usize,
+    protocol: Protocol,
+    transaction: Option<Transaction>,
+}
+impl ConnectionState {
+    fn request(
+        &mut self,
+        args: &[&[u8]],
+        consumed: usize,
+        limits: Limits,
+        id: i64,
+        store: &Store,
+    ) -> io::Result<Vec<u8>> {
+        let Self {
+            db,
+            protocol,
+            transaction,
+        } = self;
+        let mut output = Vec::new();
+        let cmd = args[0].to_ascii_uppercase();
+        if matches!(cmd.as_slice(), b"MULTI" | b"EXEC" | b"DISCARD") {
+            let reply = if args.len() != 1 {
+                let name = String::from_utf8_lossy(&cmd).to_ascii_lowercase();
+                if cmd == b"EXEC" && transaction.take().is_some() {
+                    Error(&format!("EXECABORT Transaction discarded because of: wrong number of arguments for '{name}' command")).encode(*protocol, &mut output)?;
+                } else {
+                    if let Some(tx) = transaction.as_mut() {
+                        tx.dirty = true;
+                    }
+                    Error(&format!(
+                        "ERR wrong number of arguments for '{name}' command"
+                    ))
+                    .encode(*protocol, &mut output)?;
+                }
+                return Ok(output);
+            } else {
+                match cmd.as_slice() {
+                    b"MULTI" if transaction.is_some() => Error("ERR MULTI calls can not be nested"),
+                    b"MULTI" => {
+                        *transaction = Some(Transaction::default());
+                        Simple("OK")
+                    }
+                    b"DISCARD" => {
+                        if transaction.take().is_some() {
+                            Simple("OK")
+                        } else {
+                            Error("ERR DISCARD without MULTI")
+                        }
+                    }
+                    b"EXEC" => match transaction.take() {
+                        None => Error("ERR EXEC without MULTI"),
+                        Some(tx) if tx.dirty => {
+                            Error("EXECABORT Transaction discarded because of previous errors.")
+                        }
+                        Some(tx) => {
+                            // No socket I/O or async waits while the execution gate is held.
+                            // Encode each reply before dropping its owned queued arguments.
+                            store.with_commands(true, |commands| -> io::Result<()> {
+                                output.extend_from_slice(
+                                    format!("*{}\r\n", tx.commands.len()).as_bytes(),
+                                );
+                                for args in &tx.commands {
+                                    let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
+                                    dispatch(&args, protocol, id, commands, db)
+                                        .encode(*protocol, &mut output)?;
+                                }
+                                Ok(())
+                            })?;
+                            return Ok(output);
+                        }
+                    },
+                    _ => unreachable!(),
+                }
+            };
+            reply.encode(*protocol, &mut output)?;
+            return Ok(output);
+        }
+        if let Some(tx) = transaction.as_mut() {
+            match valid_arity(&cmd, args) {
+                Some(true) => match tx.queue(args, consumed, limits) {
+                    Ok(()) => Simple("QUEUED").encode(*protocol, &mut output)?,
+                    Err(error) => Error(error).encode(*protocol, &mut output)?,
+                },
+                invalid => {
+                    tx.dirty = true;
+                    if invalid.is_none() {
+                        if matches!(cmd.as_slice(), b"SCRIPT" | b"CLIENT") && args.len() >= 2 {
+                            let subcommand = args[1].escape_ascii().to_string();
+                            let name = String::from_utf8_lossy(&cmd);
+                            Error(&format!(
+                                "ERR unknown subcommand '{subcommand}'. Try {name} HELP."
+                            ))
+                            .encode(*protocol, &mut output)?;
+                        } else {
+                            Error("ERR unknown command").encode(*protocol, &mut output)?;
+                        }
+                    } else {
+                        let name = String::from_utf8_lossy(&cmd).to_ascii_lowercase();
+                        Error(&format!(
+                            "ERR wrong number of arguments for '{name}' command"
+                        ))
+                        .encode(*protocol, &mut output)?;
+                    }
+                }
+            }
+            return Ok(output);
+        }
+
+        store.with_commands(false, |commands| {
+            dispatch(args, protocol, id, commands, db).encode(*protocol, &mut output)
+        })?;
+        Ok(output)
+    }
+}
+
 pub async fn serve(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     limits: Limits,
@@ -62,9 +179,7 @@ pub async fn serve(
     store: Store,
 ) -> io::Result<()> {
     let _connection = store.connection();
-    let mut db = 0;
-    let mut protocol = Protocol::default();
-    let mut transaction: Option<Transaction> = None;
+    let mut state = ConnectionState::default();
     let mut decoder = Decoder::default();
     let mut input = BytesMut::with_capacity(8192);
     let mut output = Vec::new();
@@ -76,145 +191,50 @@ pub async fn serve(
         loop {
             match decoder.decode(&input, limits) {
                 Ok(Some(req)) => {
-                    let cmd = req.args[0].to_ascii_uppercase();
-                    if matches!(cmd.as_slice(), b"MULTI" | b"EXEC" | b"DISCARD") {
-                        let reply = if req.args.len() != 1 {
-                            let name = String::from_utf8_lossy(&cmd).to_ascii_lowercase();
-                            if cmd == b"EXEC" && transaction.take().is_some() {
-                                Error(&format!("EXECABORT Transaction discarded because of: wrong number of arguments for '{name}' command")).encode(protocol, &mut output)?;
-                            } else {
-                                if let Some(tx) = transaction.as_mut() {
-                                    tx.dirty = true;
-                                }
-                                Error(&format!(
-                                    "ERR wrong number of arguments for '{name}' command"
-                                ))
-                                .encode(protocol, &mut output)?;
-                            }
-                            input.advance(req.consumed);
-                            continue;
-                        } else {
-                            match cmd.as_slice() {
-                                b"MULTI" if transaction.is_some() => {
-                                    Error("ERR MULTI calls can not be nested")
-                                }
-                                b"MULTI" => {
-                                    transaction = Some(Transaction::default());
-                                    Simple("OK")
-                                }
-                                b"DISCARD" => {
-                                    if transaction.take().is_some() {
-                                        Simple("OK")
-                                    } else {
-                                        Error("ERR DISCARD without MULTI")
-                                    }
-                                }
-                                b"EXEC" => match transaction.take() {
-                                    None => Error("ERR EXEC without MULTI"),
-                                    Some(tx) if tx.dirty => Error(
-                                        "EXECABORT Transaction discarded because of previous errors.",
-                                    ),
-                                    Some(tx) => {
-                                        // No socket I/O or async waits while the execution gate is held.
-                                        // Encode each reply before dropping its owned queued arguments.
-                                        store.with_commands(
-                                            true,
-                                            |commands| -> io::Result<()> {
-                                                output.extend_from_slice(
-                                                    format!("*{}\r\n", tx.commands.len())
-                                                        .as_bytes(),
-                                                );
-                                                for args in &tx.commands {
-                                                    let args: Vec<_> =
-                                                        args.iter().map(Vec::as_slice).collect();
-                                                    dispatch(
-                                                        &args,
-                                                        &mut protocol,
-                                                        id,
-                                                        commands,
-                                                        &mut db,
-                                                    )
-                                                    .encode(protocol, &mut output)?;
-                                                }
-                                                Ok(())
-                                            },
-                                        )?;
-                                        input.advance(req.consumed);
-                                        continue;
-                                    }
-                                },
-                                _ => unreachable!(),
-                            }
-                        };
-                        reply.encode(protocol, &mut output)?;
-                        input.advance(req.consumed);
-                        continue;
-                    }
-                    if let Some(tx) = transaction.as_mut() {
-                        match valid_arity(&cmd, &req.args) {
-                            Some(true) => match tx.queue(&req.args, req.consumed, limits) {
-                                Ok(()) => Simple("QUEUED").encode(protocol, &mut output)?,
-                                Err(error) => Error(error).encode(protocol, &mut output)?,
-                            },
-                            invalid => {
-                                tx.dirty = true;
-                                if invalid.is_none() {
-                                    if matches!(cmd.as_slice(), b"SCRIPT" | b"CLIENT")
-                                        && req.args.len() >= 2
-                                    {
-                                        let subcommand = req.args[1].escape_ascii().to_string();
-                                        let name = String::from_utf8_lossy(&cmd);
-                                        Error(&format!("ERR unknown subcommand '{subcommand}'. Try {name} HELP.")).encode(protocol, &mut output)?;
-                                    } else {
-                                        Error("ERR unknown command")
-                                            .encode(protocol, &mut output)?;
-                                    }
-                                } else {
-                                    let name = String::from_utf8_lossy(&cmd).to_ascii_lowercase();
-                                    Error(&format!(
-                                        "ERR wrong number of arguments for '{name}' command"
-                                    ))
-                                    .encode(protocol, &mut output)?;
-                                }
-                            }
-                        }
-                        input.advance(req.consumed);
-                        continue;
-                    }
-                    if cmd == b"BRPOP" {
+                    if req.args[0].eq_ignore_ascii_case(b"BRPOP") && state.transaction.is_none() {
                         stream.write_all(&output).await?;
                         output.clear();
                         let mut pending = BytesMut::new();
                         {
-                            let wait = store.brpop(db, &req.args[1..]);
+                            let wait = store.brpop(state.db, &req.args[1..]);
                             tokio::pin!(wait);
-                            // Read ahead while blocked to detect disconnected consumers.
                             let reply = loop {
                                 let mut chunk = (&mut pending).limit(8192);
                                 tokio::select! {
                                     biased;
-                                    n=stream.read_buf(&mut chunk)=>{
-                                        if n?==0 || pending.len()>limits.frame_bytes {return Ok(());}
-                                    }
-                                    reply=&mut wait=>break reply,
+                                    n=stream.read_buf(&mut chunk)=>{if n?==0 || pending.len()>limits.frame_bytes {return Ok(());}}
+                                    reply=&mut wait=>break reply?,
                                 }
                             };
-                            reply.encode(protocol, &mut output)?;
+                            reply.encode(state.protocol, &mut output)?;
                         }
                         input.advance(req.consumed);
                         input.extend_from_slice(&pending);
                         continue;
                     }
-                    store.with_commands(false, |commands| {
-                        dispatch(&req.args, &mut protocol, id, commands, &mut db)
-                            .encode(protocol, &mut output)
-                    })?;
-                    input.advance(req.consumed);
+                    let consumed = req.consumed;
+                    let reply = if store.is_persistent() {
+                        let args: Vec<_> = req.args.iter().map(|a| a.to_vec()).collect();
+                        let store = store.clone();
+                        let (next, reply) = tokio::task::spawn_blocking(move || {
+                            let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
+                            let reply = state.request(&args, consumed, limits, id, &store);
+                            (state, reply)
+                        })
+                        .await
+                        .map_err(io::Error::other)?;
+                        state = next;
+                        reply?
+                    } else {
+                        state.request(&req.args, consumed, limits, id, &store)?
+                    };
+                    output.extend_from_slice(&reply);
+                    input.advance(consumed);
                 }
                 Ok(None) => break,
                 Err(reason) => {
                     Error(&format!("ERR Protocol error: {reason}"))
-                        .encode(protocol, &mut output)?;
+                        .encode(state.protocol, &mut output)?;
                     return stream.write_all(&output).await;
                 }
             }
