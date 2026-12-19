@@ -723,3 +723,53 @@ smoke and every response/recovered queue length was checked during the full runs
 These are one-client, warm-cache samples, not maximum-capacity or beyond-RAM
 results. The memory-only modes are in the same general range; do not infer a
 universal server ranking from the client-limited pipeline rates.
+
+**Original capacity goal passed · December 19, 2026.** On
+`codex/direct-redb-lists`, the Docker capacity gate enqueued **10 GiB**
+(10,737,418,240 bytes) as **2,621,440 unique 4 KiB JSON jobs**, SIGKILLed the
+server, started a fresh container against the same file, and drained/verified
+all acknowledged jobs in FIFO order. Both phases enforced memory.max=128 MiB
+and memory.swap.max=0. No OOM events or OOM kills occurred. Peak server RSS was
+23.48 MiB enqueue / 24.28 MiB recovery-and-drain. The cgroup's filesystem cache
+was reclaimed at the limit; its recorded transient peaks are included in the
+report, including an enqueue peak of 128.50 MiB under kernel memory.max semantics.
+
+The full ladder passed fresh 64 MiB, 1 GiB and 10 GiB datasets. A separate
+512-byte-job case also passed: 524,288 jobs / 256 MiB. The verifier keeps an
+external fsynced ledger of ID, length and full-payload SHA-256, streams it during
+drain, rejects missing/duplicate/reordered/corrupted/truncated jobs, and checks
+both ledger exhaustion and an empty queue. Source payloads/ledgers are never
+loaded wholesale into memory. Docker settings and kernel counters are checked,
+not just process RSS. Image IDs/commands are recorded; newer invocations pin the
+resolved immutable image ID for both phases.
+
+The fix is a bounded storage/work profile: redb cache defaults to **16 MiB**
+(`--cache-bytes`, `Store::open_with_cache`), writer admission **4 MiB**, group
+byte target **512 KiB**, per-connection envelope target **256 KiB** / 64 commands.
+CLI connection admission defaults to 128, acquiring a semaphore before accept;
+`--max-connections` overrides it. The test image uses eight connections, a 1 MiB
+frame/transaction-byte limit, 4096 args/queued commands and MALLOC_ARENA_MAX=2.
+This is a tested list enqueue/recovery/drain profile, not a global allocator
+quota for arbitrary commands. Non-list values and all key metadata still reside
+in RAM; unbounded LRANGE replies or many queues can exceed the budget.
+
+[The capacity report](memory-capacity.md) and
+[checked-in evidence](memory-capacity-results.json) include reproduction,
+settings, timing, memory curves, ledger digests and exit states. Raw datasets,
+ledgers and logs remain under ignored `target/memory-capacity/`. The full stage
+took 423.5 s enqueue, 559.4 s restart-to-ready and 238.3 s drain on this machine.
+Full integrity verification remains enabled; recovery time is still proportional
+to database size. The local measured ladder used a 600 s startup watchdog; the
+harness now defaults to 1800 s for slower CI/storage, with the same memory limits.
+An initial run was stopped by a Docker-forwarder readiness bug, fixed before
+repeating the complete successful ladder from fresh files. Earlier prototype and
+Redis benchmark reports describe the saved 1 GiB-cache binary, not this profile.
+
+Validation: fmt, Clippy, 98 regular Rust tests, the separate actual CLI SIGKILL
+recovery test, the new actual CLI connection-admission TCP test and four Python
+verifier failure-case tests pass. Both Ruby smokes/full Sidekiq suites pass in
+normal memory and persistent modes: each has 782 runs, 5656 assertions, zero
+failures/errors and two skips. The capacity runner's final immutable-image and
+watchdog changes also passed a fresh 8 MiB smoke. Hosted CI has not been run.
+CI now runs a 256 MiB capacity smoke on normal events; manual workflow dispatch
+with `full_capacity=true` runs the entire ladder under the same 128 MiB limit.

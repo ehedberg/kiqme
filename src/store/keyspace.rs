@@ -253,7 +253,8 @@ mod tests {
             let expected = image(&after);
             drop(store);
             // Read raw recovered records, before startup expiry can mask missed deletes.
-            let (_disk, loaded) = crate::persistence::Persistence::open(&path).unwrap();
+            let (_disk, loaded) =
+                crate::persistence::Persistence::open(&path, Store::DEFAULT_CACHE_BYTES).unwrap();
             assert_eq!(image(&loaded), expected);
         }
     }

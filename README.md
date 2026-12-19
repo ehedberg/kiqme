@@ -7,7 +7,7 @@ to listen on 127.0.0.1:6380. The server accepts pipelined RESP2/3 commands.
 Without `--data`, data lives in memory and is lost on restart. Use
 `cargo run -- --data ./kiqme.redb` for redb-backed persistence. Commits are
 durable before successful replies. Buffered pipelines and concurrent clients
-share group commits; EXEC and scheduler operations remain atomic, and BRPOP
+share bounded group commits; EXEC and scheduler operations remain atomic, and BRPOP
 preserves connection ordering. Expiration deadlines survive restarts and include downtime.
 On this prototype branch, persistent lists live directly in redb; memory mode
 retains `VecDeque`. Schema 2 rejects schema-1 files without migration. Use a fresh
@@ -15,6 +15,9 @@ file when comparing branches. List pushes/pops change individual records; only
 list metadata stays in the in-memory keyspace. Deep list pagination walks records.
 See [the prototype and matched benchmarks](docs/direct-lists-benchmark.md) and
 [the comparison with actual Redis](docs/redis-lists-benchmark.md).
+The persistent page cache defaults to 16 MiB; override with `--cache-bytes`.
+[The 128 MiB container capacity test](docs/memory-capacity.md) verifies acknowledged
+list data through SIGKILL, recovery and a checked drain using a bounded profile.
 See [storage design, format and limits](docs/storage.md). There is no authentication.
 
 ## Supported command subset
@@ -147,10 +150,13 @@ Redis compatibility is not implied. Durability requires `--data`; it does
 not add reliable worker recovery after a job has been popped.
 
 The Tokio listener uses one task per connection. Defaults are 64 MiB
-per request and 65536 arguments. Override with `--bind`, `--max-frame`
-(bytes) and `--max-args`. Run the separate loopback tests with
+per request and 65536 arguments. CLI connection admission defaults to 128; use
+`--max-connections` to change it. Override request limits with `--max-frame`
+(bytes) and `--max-args`, and storage caching with `--cache-bytes`. The capacity
+test image uses a 1 MiB frame limit and eight connections. Run the separate loopback tests with
 `cargo test --test resp -- --ignored` and
-`cargo test --test persistence -- --ignored`.
+`cargo test --test persistence -- --ignored` and
+`cargo test --test resource_limits -- --ignored`.
 
 ```sh
 cargo run -- --version
@@ -163,10 +169,14 @@ cargo test --all-targets
 
 [GitHub Actions](.github/workflows/ci.yml) runs on PRs, pushes to main, manual
 requests and daily at 06:17 UTC. The Rust job uses Rust 1.100.1 and runs fmt,
-Clippy, all tests (including SIGKILL recovery) and both separate TCP tests. Integration jobs use Ruby 4.0.7
+Clippy, all tests (including SIGKILL recovery) and the separate TCP/recovery checks. Integration jobs use Ruby 4.0.7
 and test both storage modes against the known Sidekiq revision
 `9256a7d9b021845fd2c0d8541e350747a245c81c` and upstream `main`.
 The rolling job catches upstream changes even without a kiqme commit.
+A separate capacity job enqueues 256 MiB, SIGKILLs, restarts and verifies a drain
+under a 128 MiB no-swap limit. Manual workflow dispatch with
+`full_capacity=true` runs the 64 MiB / 1 GiB / 10 GiB ladder. See the
+[capacity report and reproduction commands](docs/memory-capacity.md).
 
 Each integration job checks out kiqme and Sidekiq as siblings, installs the
 Sidekiq bundle, builds kiqme, then runs [ci/sidekiq.sh](ci/sidekiq.sh). Persistent jobs create a fresh redb

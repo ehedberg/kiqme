@@ -53,9 +53,10 @@ redb's existing full integrity check remains enabled, so startup still performs
 work proportional to stored pages. It does not audit every list's logical count
 or payload-byte total against interior elements. Invariant failures detected
 during access fail closed; an offline full logical audit is future work. redb's
-default cache is unchanged (1 GiB budget), so this removes duplicated resident
-payloads, not all storage-related RAM use. This prototype has not been validated
-with a dataset larger than machine RAM or under cold-cache conditions.
+cache defaults to 16 MiB (configurable with --cache-bytes), so this removes duplicated resident
+payloads, not all storage-related RAM use. The [capacity gate](memory-capacity.md) exercises lists larger than the container's
+memory limit. Cold-host-cache behavior and datasets exceeding host RAM remain
+separate experiments.
 
 ## Commit boundary and recovery
 
@@ -122,14 +123,14 @@ newline rejection as static errors.
 ## Group commit and pipelines
 
 Each connection submits up to 64 complete, already-buffered requests or roughly
-1 MiB per envelope. A single larger request remains intact, subject to the
+256 KiB per envelope. A single larger request remains intact, subject to the
 configured frame limit. Persistent socket reads accept up to 64 KiB at a time;
 there is no wait for an incomplete pipeline to arrive. Selected database,
 RESP version and transaction state advance in request order.
 
-The writer coalesces up to 128 envelopes or 8 MiB of charged request bytes,
+The writer coalesces up to 128 envelopes or 512 KiB of charged request bytes,
 waiting at most 100 microseconds for more arrivals. A larger envelope executes
-alone. The queue holds at most 128 waiting envelopes; a 64 MiB weighted budget
+alone. The queue holds at most 128 waiting envelopes; a 4 MiB weighted budget
 also covers admitted queued/active request bytes and carried transaction queues.
 One oversized envelope consumes the entire budget. These are batching and
 backpressure bounds, not a total process memory limit: decoded connection

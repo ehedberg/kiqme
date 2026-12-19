@@ -213,8 +213,17 @@ impl Store {
             .reply(sections, payload, &keyspace, self.is_persistent())
     }
 
+    pub const DEFAULT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let (persistence, databases) = crate::persistence::Persistence::open(path.as_ref())?;
+        Self::open_with_cache(path, Self::DEFAULT_CACHE_BYTES)
+    }
+
+    /// Open with a bounded redb page cache. This excludes working key metadata,
+    /// non-list values, in-flight requests/replies, and storage allocator metadata.
+    pub fn open_with_cache(path: impl AsRef<Path>, cache_bytes: usize) -> io::Result<Self> {
+        let (persistence, databases) =
+            crate::persistence::Persistence::open(path.as_ref(), cache_bytes)?;
         let shared = Shared {
             persistence: Some(persistence),
             ..Default::default()
@@ -741,7 +750,7 @@ mod group_commit_tests {
         let first = store.clone();
         let first = tokio::spawn(async move {
             first
-                .submit(64 * 1024 * 1024 + 1, |c| {
+                .submit(crate::writer::BUDGET + 1, |c| {
                     Ok(c.execute(0, b"SET", &[b"large", b"yes"]))
                 })
                 .await
