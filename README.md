@@ -15,7 +15,10 @@ file when comparing branches. List pushes/pops change individual records; only
 list metadata stays in the in-memory keyspace. Deep list pagination walks records.
 See [the prototype and matched benchmarks](docs/direct-lists-benchmark.md) and
 [the comparison with actual Redis](docs/redis-lists-benchmark.md).
-The persistent page cache defaults to 16 MiB; override with `--cache-bytes`.
+The persistent page cache defaults to 16 MiB; override with `--cache-bytes`
+(for example, `--cache-bytes 16777216`). Startup additionally uses up to 2 MiB of
+temporary read windows, discarded after open, to accelerate full integrity
+verification. See [startup measurements and cache tuning](docs/startup-benchmark.md).
 [The 128 MiB container capacity test](docs/memory-capacity.md) verifies acknowledged
 list data through SIGKILL, recovery and a checked drain using a bounded profile.
 See [storage design, format and limits](docs/storage.md). There is no authentication.

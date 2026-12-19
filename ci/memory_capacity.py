@@ -31,6 +31,7 @@ for name in ["memory.max", "memory.swap.max", "memory.current", "memory.peak", "
     result[name] = int((base / name).read_text())
 for name in ["memory.events", "memory.stat"]:
     result[name] = {line.split()[0]: int(line.split()[1]) for line in (base / name).read_text().splitlines()}
+result["server_io"] = {line.split(":")[0]: int(line.split(":")[1]) for line in Path("/proc/1/io").read_text().splitlines()}
 result["server_kib"] = {}
 for line in Path("/proc/1/status").read_text().splitlines():
     if line.startswith(("VmRSS:", "VmHWM:")):
@@ -55,7 +56,7 @@ def save(path, value):
 
 
 class Container:
-    def __init__(self, image, data, name, phase, startup_timeout):
+    def __init__(self, image, data, name, phase, startup_timeout, server_args=None):
         self.name = name
         self.phase = phase
         self.client = None
@@ -70,7 +71,7 @@ class Container:
             "--user", f"{os.getuid()}:{os.getgid()}",
             "--publish", "127.0.0.1::6380",
             "--mount", f"type=bind,source={data.resolve()},target=/data",
-            image,
+            image, *(server_args or []),
         )
         settings = inspect(name)
         self.phase["container_id"] = settings["Id"]
@@ -241,6 +242,7 @@ def main():
     parser.add_argument("--image", required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--sizes", type=int, nargs="+", default=[64 * MIB, 1024 * MIB, 10 * 1024 * MIB])
+    parser.add_argument("--cache-bytes", type=int, help="override the image page-cache budget")
     parser.add_argument("--payload-bytes", type=int, default=4096)
     parser.add_argument("--push-batch", type=int, default=32)
     parser.add_argument("--push-pipeline", type=int, default=4)
@@ -251,6 +253,8 @@ def main():
     if min(args.sizes) < 1 or args.payload_bytes < 128 or min(
             args.push_batch, args.push_pipeline, args.pop_pipeline, args.sample_bytes) < 1:
         parser.error("sizes/counts must be positive, payloads at least 128 bytes")
+    if args.cache_bytes is not None and args.cache_bytes <= 0:
+        parser.error("cache bytes must be positive")
     if not math.isfinite(args.startup_timeout) or args.startup_timeout <= 0:
         parser.error("startup timeout must be finite and positive")
     if args.push_batch * (args.payload_bytes + 16) + 512 > MIB:
@@ -260,6 +264,10 @@ def main():
     args.output_dir.mkdir(parents=True)
     report_path = args.output_dir / "report.json"
     image = json.loads(docker("image", "inspect", args.image))[0]
+    server_args = list(image["Config"]["Cmd"])
+    if args.cache_bytes is not None:
+        index = server_args.index("--cache-bytes")
+        server_args[index + 1] = str(args.cache_bytes)
     # Require cgroup v2 for trustworthy peak and swap accounting. Fail, never skip.
     assert docker("info", "--format", "{{.CgroupVersion}}") == "2"
     run_id = secrets.token_hex(8)
@@ -269,6 +277,7 @@ def main():
         "image_repo_digests": image.get("RepoDigests", []),
         "image_entrypoint": image["Config"]["Entrypoint"],
         "image_command": image["Config"]["Cmd"],
+        "server_command": server_args,
         "docker_version": docker("version", "--format", "{{.Server.Version}}"),
         "memory_limit_bytes": LIMIT, "swap_limit_bytes": 0,
         "ledger_record_format": ">QI32s (id, payload length, full SHA-256)",
@@ -297,7 +306,7 @@ def main():
             stage["phases"].append(producer_phase)
             checkpoint()
             try:
-                producer = Container(image["Id"], data, producer_name, producer_phase, args.startup_timeout)
+                producer = Container(image["Id"], data, producer_name, producer_phase, args.startup_timeout, server_args)
                 assert producer.client.request("LLEN", "queue:capacity") == 0
                 enqueue(producer, ledger, nonce, count, args, stage, checkpoint)
                 producer.kill()
@@ -310,7 +319,7 @@ def main():
             stage["phases"].append(consumer_phase)
             checkpoint()
             try:
-                consumer = Container(image["Id"], data, consumer_name, consumer_phase, args.startup_timeout)
+                consumer = Container(image["Id"], data, consumer_name, consumer_phase, args.startup_timeout, server_args)
                 drain(consumer, ledger, args, stage, checkpoint)
                 consumer.kill()
             finally:

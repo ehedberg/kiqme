@@ -1,7 +1,9 @@
+mod startup;
 use crate::store::{Data, Entry, Value};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    fs::OpenOptions,
     io,
     path::Path,
     time::{Duration, UNIX_EPOCH},
@@ -36,7 +38,17 @@ impl Persistence {
         let mut builder = redb::Database::builder();
         builder.set_cache_size(cache_bytes);
         builder.set_check_integrity_on_open(true);
-        let db = builder.create(path).map_err(error)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        let backend = startup::Startup::new(redb::backends::FileBackend::new(file));
+        let db = builder
+            .create_with_backend(backend.clone())
+            .map_err(error)?;
+        backend.finish().map_err(error)?;
         let mut write = db.begin_write().map_err(error)?;
         write
             .set_durability(redb::Durability::Immediate)

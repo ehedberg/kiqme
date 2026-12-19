@@ -1,0 +1,3869 @@
+{
+  "source_reports": {
+    "cache_sweep": "target/startup/cache-screen/report.json",
+    "baseline_repeats": "target/startup/baseline-confirm/report.json",
+    "optimized_repeats": "target/startup/optimized-confirm/report.json",
+    "native_10g": "target/startup/capacity-10g/report.json",
+    "final_10g": "target/startup/full10g-final/report.json"
+  },
+  "runs": {
+    "cache_sweep": {
+      "passed": true,
+      "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+      "memory_limit_bytes": 134217728,
+      "swap_limit_bytes": 0,
+      "config": {
+        "image": "kiqme-memory-capacity:local",
+        "output_dir": "target/startup/cache-screen",
+        "bytes": 1073741824,
+        "cache_mib": [
+          8,
+          16,
+          32,
+          64
+        ],
+        "trials": 1,
+        "drain": false,
+        "payload_bytes": 4096,
+        "push_batch": 32,
+        "push_pipeline": 4,
+        "pop_pipeline": 64,
+        "sample_bytes": 67108864,
+        "startup_timeout": 1800
+      },
+      "trials": [
+        {
+          "cache_mib": 8,
+          "trial": 0,
+          "copy_seconds": 4.812055444999714,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "1c952dd92b754ae22151d4476cf4416a05b6077e70c51f7dc554ac1406a32892",
+            "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "8388608",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 57.469512219002354,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 57.852974781999364,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134217728,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 13092,
+                  "VmRSS": 13092
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16328,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 58.221068969000044,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134135808,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 13112,
+                  "VmRSS": 13112
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16328,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              }
+            ],
+            "full_sample_count": 2,
+            "cgroup_peak_bytes": 134217728,
+            "server_peak_rss_bytes": 13426688,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 16328,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:34:18.374422956Z",
+              "FinishedAt": "2026-12-19T16:35:16.309305589Z"
+            }
+          },
+          "passed": true
+        },
+        {
+          "cache_mib": 16,
+          "trial": 0,
+          "copy_seconds": 5.077972316001251,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "cf1b51c7929d85dc51cefcc0dcef8e13e7ea138f0a1a7a65374074de0567cf10",
+            "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "16777216",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 57.27789249499983,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 57.66140065699801,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134062080,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 21496,
+                  "VmRSS": 21496
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16335,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 58.02662188599788,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134180864,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 21508,
+                  "VmRSS": 21508
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16335,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              }
+            ],
+            "full_sample_count": 2,
+            "cgroup_peak_bytes": 134217728,
+            "server_peak_rss_bytes": 22024192,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 16335,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:35:22.297768897Z",
+              "FinishedAt": "2026-12-19T16:36:20.011011135Z"
+            }
+          },
+          "passed": true
+        },
+        {
+          "cache_mib": 32,
+          "trial": 0,
+          "copy_seconds": 4.9675191630012705,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "e9632153ca374f43d5dde0995a09533760944ce8355cc210ebb3c20bc1933ac8",
+            "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "33554432",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 57.16464865499802,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 57.522303132998786,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134045696,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 38092,
+                  "VmRSS": 38092
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16431,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 57.85364372899858,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134057984,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 38104,
+                  "VmRSS": 38104
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16431,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              }
+            ],
+            "full_sample_count": 2,
+            "cgroup_peak_bytes": 134217728,
+            "server_peak_rss_bytes": 39018496,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 16431,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:36:25.956387319Z",
+              "FinishedAt": "2026-12-19T16:37:23.480236674Z"
+            }
+          },
+          "passed": true
+        },
+        {
+          "cache_mib": 64,
+          "trial": 0,
+          "copy_seconds": 4.942279550999956,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "8b3b97286ac8eafd8118e5a70cee903e2ad06de5a54cda9e26359c7a68a57207",
+            "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "67108864",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 63.00791890400069,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 63.40332014100204,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134115328,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 71488,
+                  "VmRSS": 71488
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16012,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 63.77419311400081,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134209536,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 71504,
+                  "VmRSS": 71504
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16012,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                }
+              }
+            ],
+            "full_sample_count": 2,
+            "cgroup_peak_bytes": 134217728,
+            "server_peak_rss_bytes": 73220096,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 16012,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:37:29.34877852Z",
+              "FinishedAt": "2026-12-19T16:38:32.785076396Z"
+            }
+          },
+          "passed": true
+        }
+      ],
+      "seed": {
+        "target_payload_bytes": 1073741824,
+        "target_jobs": 262144,
+        "phase": {
+          "name": "seed",
+          "container_id": "7c960a5e74dff642bc09296c368613d9b84ba20956b45053da2818886f8b0328",
+          "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+          "host_config": {
+            "Memory": 134217728,
+            "MemorySwap": 134217728,
+            "NanoCpus": 2000000000,
+            "PidsLimit": 64
+          },
+          "command": [
+            "--bind",
+            "0.0.0.0:6380",
+            "--data",
+            "/data/kiqme.redb",
+            "--cache-bytes",
+            "16777216",
+            "--max-frame",
+            "1048576",
+            "--max-args",
+            "4096",
+            "--max-connections",
+            "8"
+          ],
+          "startup_seconds": 0.41102192499965895,
+          "samples": [
+            {
+              "label": "ready",
+              "elapsed_seconds": 0.7568275769990578,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 10297344,
+              "memory.peak": 10297344,
+              "server_kib": {
+                "VmHWM": 4512,
+                "VmRSS": 4512
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 0,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-134217728",
+              "elapsed_seconds": 5.89710845999798,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134574080,
+              "server_kib": {
+                "VmHWM": 22192,
+                "VmRSS": 22192
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 827,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-268435456",
+              "elapsed_seconds": 11.11108471300031,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134610944,
+              "server_kib": {
+                "VmHWM": 22224,
+                "VmRSS": 22224
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 2203,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-402653184",
+              "elapsed_seconds": 15.936433419999958,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22316,
+                "VmRSS": 22316
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 3541,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-536870912",
+              "elapsed_seconds": 20.829288363998785,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134115328,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22376,
+                "VmRSS": 22376
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 4878,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-738197504",
+              "elapsed_seconds": 28.139463606999925,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134127616,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22460,
+                "VmRSS": 22460
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 6866,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-872415232",
+              "elapsed_seconds": 33.01393932700012,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22472,
+                "VmRSS": 22472
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 8231,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-1006632960",
+              "elapsed_seconds": 37.92856980799843,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22480,
+                "VmRSS": 22480
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 9531,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "all-enqueues-acknowledged",
+              "elapsed_seconds": 40.681812507998984,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134164480,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22504,
+                "VmRSS": 22504
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 10219,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            }
+          ],
+          "full_sample_count": 18,
+          "cgroup_peak_bytes": 134623232,
+          "server_peak_rss_bytes": 23044096,
+          "oom_events": {
+            "low": 0,
+            "high": 0,
+            "max": 10219,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0
+          },
+          "exit_state": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 137,
+            "Error": "",
+            "StartedAt": "2026-12-19T16:33:26.965931892Z",
+            "FinishedAt": "2026-12-19T16:34:07.333048569Z"
+          }
+        },
+        "acknowledged_jobs": 262144,
+        "acknowledged_payload_bytes": 1073741824,
+        "enqueue_seconds": 39.57950088200232,
+        "ledger_bytes": 11534336
+      },
+      "snapshot_sha256": "59dc77aaac5887ba018cdd3ba3cfaf4eadd3945534ed13cc1d9983f57158c4f8",
+      "snapshot_bytes": 2281705472
+    },
+    "baseline_repeats": {
+      "passed": true,
+      "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+      "memory_limit_bytes": 134217728,
+      "swap_limit_bytes": 0,
+      "config": {
+        "image": "kiqme-memory-capacity:local",
+        "output_dir": "target/startup/baseline-confirm",
+        "seed_report": "target/startup/cache-screen/report.json",
+        "bytes": 1073741824,
+        "cache_mib": [
+          16
+        ],
+        "trials": 2,
+        "drain": false,
+        "payload_bytes": 4096,
+        "push_batch": 32,
+        "push_pipeline": 4,
+        "pop_pipeline": 64,
+        "sample_bytes": 67108864,
+        "startup_timeout": 1800
+      },
+      "trials": [
+        {
+          "cache_mib": 16,
+          "trial": 0,
+          "copy_seconds": 4.575832464997802,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "7b768251e125b5f1f0872b9b618f1855299e7f190dcea47fb5439bbd1ae58fcf",
+            "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "16777216",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 57.82405448799909,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 58.20673914500003,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133779456,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 21452,
+                  "VmRSS": 21452
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16340,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 4362245806,
+                  "wchar": 14085,
+                  "syscr": 540753,
+                  "syscw": 30,
+                  "read_bytes": 4362321920,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 58.6112982980012,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134045696,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 21468,
+                  "VmRSS": 21468
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16340,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 4362245806,
+                  "wchar": 14093,
+                  "syscr": 540753,
+                  "syscw": 31,
+                  "read_bytes": 4362321920,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              }
+            ],
+            "full_sample_count": 2,
+            "cgroup_peak_bytes": 134217728,
+            "server_peak_rss_bytes": 21983232,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 16340,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:41:50.801981316Z",
+              "FinishedAt": "2026-12-19T16:42:49.1282545Z"
+            }
+          },
+          "passed": true
+        },
+        {
+          "cache_mib": 16,
+          "trial": 1,
+          "copy_seconds": 4.864047408998886,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "97a91e4f45b7b1a65a5cab2345c9d224b3e5f28d482180bd4a7d3d3276d11233",
+            "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "16777216",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 56.64450588499676,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 56.99574026499977,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134090752,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 21556,
+                  "VmRSS": 21556
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16327,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 4362245806,
+                  "wchar": 14085,
+                  "syscr": 540753,
+                  "syscw": 30,
+                  "read_bytes": 4362203136,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 57.38050368199765,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133693440,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 21572,
+                  "VmRSS": 21572
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16327,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 4362245806,
+                  "wchar": 14093,
+                  "syscr": 540753,
+                  "syscw": 31,
+                  "read_bytes": 4362203136,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              }
+            ],
+            "full_sample_count": 2,
+            "cgroup_peak_bytes": 134217728,
+            "server_peak_rss_bytes": 22089728,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 16327,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:42:54.923869528Z",
+              "FinishedAt": "2026-12-19T16:43:51.97366501Z"
+            }
+          },
+          "passed": true
+        }
+      ],
+      "seed": {
+        "target_payload_bytes": 1073741824,
+        "target_jobs": 262144,
+        "phase": {
+          "name": "seed",
+          "container_id": "7c960a5e74dff642bc09296c368613d9b84ba20956b45053da2818886f8b0328",
+          "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+          "host_config": {
+            "Memory": 134217728,
+            "MemorySwap": 134217728,
+            "NanoCpus": 2000000000,
+            "PidsLimit": 64
+          },
+          "command": [
+            "--bind",
+            "0.0.0.0:6380",
+            "--data",
+            "/data/kiqme.redb",
+            "--cache-bytes",
+            "16777216",
+            "--max-frame",
+            "1048576",
+            "--max-args",
+            "4096",
+            "--max-connections",
+            "8"
+          ],
+          "startup_seconds": 0.41102192499965895,
+          "samples": [
+            {
+              "label": "ready",
+              "elapsed_seconds": 0.7568275769990578,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 10297344,
+              "memory.peak": 10297344,
+              "server_kib": {
+                "VmHWM": 4512,
+                "VmRSS": 4512
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 0,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-134217728",
+              "elapsed_seconds": 5.89710845999798,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134574080,
+              "server_kib": {
+                "VmHWM": 22192,
+                "VmRSS": 22192
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 827,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-268435456",
+              "elapsed_seconds": 11.11108471300031,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134610944,
+              "server_kib": {
+                "VmHWM": 22224,
+                "VmRSS": 22224
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 2203,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-402653184",
+              "elapsed_seconds": 15.936433419999958,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22316,
+                "VmRSS": 22316
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 3541,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-536870912",
+              "elapsed_seconds": 20.829288363998785,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134115328,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22376,
+                "VmRSS": 22376
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 4878,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-738197504",
+              "elapsed_seconds": 28.139463606999925,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134127616,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22460,
+                "VmRSS": 22460
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 6866,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-872415232",
+              "elapsed_seconds": 33.01393932700012,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22472,
+                "VmRSS": 22472
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 8231,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-1006632960",
+              "elapsed_seconds": 37.92856980799843,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22480,
+                "VmRSS": 22480
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 9531,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "all-enqueues-acknowledged",
+              "elapsed_seconds": 40.681812507998984,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134164480,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22504,
+                "VmRSS": 22504
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 10219,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            }
+          ],
+          "full_sample_count": 18,
+          "cgroup_peak_bytes": 134623232,
+          "server_peak_rss_bytes": 23044096,
+          "oom_events": {
+            "low": 0,
+            "high": 0,
+            "max": 10219,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0
+          },
+          "exit_state": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 137,
+            "Error": "",
+            "StartedAt": "2026-12-19T16:33:26.965931892Z",
+            "FinishedAt": "2026-12-19T16:34:07.333048569Z"
+          }
+        },
+        "acknowledged_jobs": 262144,
+        "acknowledged_payload_bytes": 1073741824,
+        "enqueue_seconds": 39.57950088200232,
+        "ledger_bytes": 11534336
+      },
+      "seed_source_report": "/home/eric/src/kiqme/target/startup/cache-screen/report.json",
+      "snapshot_sha256": "59dc77aaac5887ba018cdd3ba3cfaf4eadd3945534ed13cc1d9983f57158c4f8",
+      "snapshot_bytes": 2281705472
+    },
+    "optimized_repeats": {
+      "passed": true,
+      "image_id": "sha256:484d90b2a24e3a9af285a647e8844003f93efdcbc890919336d94ea7e88c582c",
+      "memory_limit_bytes": 134217728,
+      "swap_limit_bytes": 0,
+      "config": {
+        "image": "kiqme-startup:final",
+        "output_dir": "target/startup/optimized-confirm",
+        "seed_report": "target/startup/cache-screen/report.json",
+        "bytes": 1073741824,
+        "cache_mib": [
+          16
+        ],
+        "trials": 3,
+        "drain": true,
+        "payload_bytes": 4096,
+        "push_batch": 32,
+        "push_pipeline": 4,
+        "pop_pipeline": 64,
+        "sample_bytes": 67108864,
+        "startup_timeout": 1800
+      },
+      "trials": [
+        {
+          "cache_mib": 16,
+          "trial": 0,
+          "copy_seconds": 3.002380664998782,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336,
+            "verified_jobs": 262144,
+            "verified_payload_bytes": 1073741824,
+            "drain_seconds": 23.94848855500095
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "cb9d12cf6ee765b5935bf2425e34d40c1592ebf3b8d553ebe1f90e1c4edcf0ca",
+            "image_id": "sha256:484d90b2a24e3a9af285a647e8844003f93efdcbc890919336d94ea7e88c582c",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "16777216",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 13.327120136000303,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 13.721286665997468,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134066176,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 23524,
+                  "VmRSS": 23524
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16254,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 4961998182,
+                  "wchar": 14085,
+                  "syscr": 34869,
+                  "syscw": 30,
+                  "read_bytes": 4348665856,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-134217728",
+                "elapsed_seconds": 16.70177127900024,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134041600,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 24948,
+                  "VmRSS": 24948
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 17015,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5234627942,
+                  "wchar": 24259229,
+                  "syscr": 68661,
+                  "syscw": 7208,
+                  "read_bytes": 4546224128,
+                  "write_bytes": 26730496,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-268435456",
+                "elapsed_seconds": 19.725214821999543,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134164480,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24964,
+                  "VmRSS": 24964
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 18062,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5507257702,
+                  "wchar": 48508437,
+                  "syscr": 102453,
+                  "syscw": 14383,
+                  "read_bytes": 4819247104,
+                  "write_bytes": 53436416,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-469762048",
+                "elapsed_seconds": 24.098506779999298,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133992448,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24968,
+                  "VmRSS": 24968
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 19558,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5916206438,
+                  "wchar": 84882261,
+                  "syscr": 153142,
+                  "syscw": 25147,
+                  "read_bytes": 5209001984,
+                  "write_bytes": 93495296,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-603979776",
+                "elapsed_seconds": 27.12504009099939,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134115328,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24972,
+                  "VmRSS": 24972
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 20588,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6188836198,
+                  "wchar": 109131477,
+                  "syscr": 186934,
+                  "syscw": 32323,
+                  "read_bytes": 5477261312,
+                  "write_bytes": 120201216,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-738197504",
+                "elapsed_seconds": 30.182984857998235,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134164480,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24976,
+                  "VmRSS": 24976
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 21634,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6461465958,
+                  "wchar": 133380701,
+                  "syscr": 220726,
+                  "syscw": 39500,
+                  "read_bytes": 5750104064,
+                  "write_bytes": 146907136,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-939524096",
+                "elapsed_seconds": 34.70190581799761,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133963776,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24984,
+                  "VmRSS": 24984
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 23205,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6870402406,
+                  "wchar": 166617005,
+                  "syscr": 271412,
+                  "syscw": 49500,
+                  "read_bytes": 6158954496,
+                  "write_bytes": 183828480,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-1073741824",
+                "elapsed_seconds": 37.66779494599905,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134053888,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24984,
+                  "VmRSS": 24984
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 24250,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 7142987110,
+                  "wchar": 188019509,
+                  "syscr": 305195,
+                  "syscw": 55982,
+                  "read_bytes": 6431539200,
+                  "write_bytes": 207687680,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 38.38317420299791,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133668864,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24984,
+                  "VmRSS": 24984
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 24251,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 7142987110,
+                  "wchar": 188019541,
+                  "syscr": 305195,
+                  "syscw": 55986,
+                  "read_bytes": 6431539200,
+                  "write_bytes": 207687680,
+                  "cancelled_write_bytes": 0
+                }
+              }
+            ],
+            "full_sample_count": 19,
+            "cgroup_peak_bytes": 134221824,
+            "server_peak_rss_bytes": 25583616,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 24251,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:45:09.073585326Z",
+              "FinishedAt": "2026-12-19T16:45:47.162322176Z"
+            }
+          },
+          "passed": true
+        },
+        {
+          "cache_mib": 16,
+          "trial": 1,
+          "copy_seconds": 4.897549233002792,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336,
+            "verified_jobs": 262144,
+            "verified_payload_bytes": 1073741824,
+            "drain_seconds": 23.90522125699863
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "baaba521487144ebfd680f3994f27b263ad9f2b1996099ffa00b3c313c330462",
+            "image_id": "sha256:484d90b2a24e3a9af285a647e8844003f93efdcbc890919336d94ea7e88c582c",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "16777216",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 13.41937253800279,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 13.805803778999689,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134053888,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 23612,
+                  "VmRSS": 23612
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16356,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 4961998181,
+                  "wchar": 14085,
+                  "syscr": 34869,
+                  "syscw": 30,
+                  "read_bytes": 4372189184,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-134217728",
+                "elapsed_seconds": 16.82680252800128,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134037504,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 17029,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5234627941,
+                  "wchar": 24259221,
+                  "syscr": 68661,
+                  "syscw": 7207,
+                  "read_bytes": 4547293184,
+                  "write_bytes": 26730496,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-268435456",
+                "elapsed_seconds": 19.8495990190022,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134066176,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 18069,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5507257701,
+                  "wchar": 48508437,
+                  "syscr": 102453,
+                  "syscw": 14383,
+                  "read_bytes": 4819931136,
+                  "write_bytes": 53436416,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-469762048",
+                "elapsed_seconds": 24.272153552999953,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133808128,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 19622,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5916206437,
+                  "wchar": 84882253,
+                  "syscr": 153142,
+                  "syscw": 25146,
+                  "read_bytes": 5226749952,
+                  "write_bytes": 93495296,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-603979776",
+                "elapsed_seconds": 27.323683353002707,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134025216,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 20664,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6188836197,
+                  "wchar": 109131477,
+                  "syscr": 186934,
+                  "syscw": 32323,
+                  "read_bytes": 5499580416,
+                  "write_bytes": 120201216,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-738197504",
+                "elapsed_seconds": 30.389841173000605,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134070272,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 21705,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6461465957,
+                  "wchar": 133380685,
+                  "syscr": 220726,
+                  "syscw": 39498,
+                  "read_bytes": 5772419072,
+                  "write_bytes": 146907136,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-939524096",
+                "elapsed_seconds": 34.76682381900173,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134000640,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 23272,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6870402405,
+                  "wchar": 166616981,
+                  "syscr": 271412,
+                  "syscw": 49497,
+                  "read_bytes": 6181265408,
+                  "write_bytes": 183828480,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-1073741824",
+                "elapsed_seconds": 37.70827722000104,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133959680,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 24312,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 7142987109,
+                  "wchar": 188019485,
+                  "syscr": 305195,
+                  "syscw": 55979,
+                  "read_bytes": 6453846016,
+                  "write_bytes": 207687680,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 38.41978340100104,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133992448,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 24888,
+                  "VmRSS": 24888
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 24312,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 7142987109,
+                  "wchar": 188019501,
+                  "syscr": 305195,
+                  "syscw": 55981,
+                  "read_bytes": 6453846016,
+                  "write_bytes": 207687680,
+                  "cancelled_write_bytes": 0
+                }
+              }
+            ],
+            "full_sample_count": 19,
+            "cgroup_peak_bytes": 134221824,
+            "server_peak_rss_bytes": 25485312,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 24312,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:45:53.044551811Z",
+              "FinishedAt": "2026-12-19T16:46:31.127680806Z"
+            }
+          },
+          "passed": true
+        },
+        {
+          "cache_mib": 16,
+          "trial": 2,
+          "copy_seconds": 4.903361448999931,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 1073741824,
+            "target_jobs": 262144,
+            "acknowledged_jobs": 262144,
+            "acknowledged_payload_bytes": 1073741824,
+            "enqueue_seconds": 39.57950088200232,
+            "ledger_bytes": 11534336,
+            "verified_jobs": 262144,
+            "verified_payload_bytes": 1073741824,
+            "drain_seconds": 24.182301447999635
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "da26381b83e55eb6792dbbcdd1d176a896a63ae2bbeb0b2d455ddc499c6d9973",
+            "image_id": "sha256:484d90b2a24e3a9af285a647e8844003f93efdcbc890919336d94ea7e88c582c",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "16777216",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 13.43586553500063,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 13.802431215997785,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133849088,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 23568,
+                  "VmRSS": 23568
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 16244,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 4961998181,
+                  "wchar": 14085,
+                  "syscr": 34869,
+                  "syscw": 30,
+                  "read_bytes": 4348534784,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-134217728",
+                "elapsed_seconds": 16.902301251997415,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133951488,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25084,
+                  "VmRSS": 25084
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 17001,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5234627941,
+                  "wchar": 24259229,
+                  "syscr": 68661,
+                  "syscw": 7208,
+                  "read_bytes": 4545548288,
+                  "write_bytes": 26730496,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-268435456",
+                "elapsed_seconds": 19.92530912899747,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133980160,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25088,
+                  "VmRSS": 25088
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 18043,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5507257701,
+                  "wchar": 48508445,
+                  "syscr": 102453,
+                  "syscw": 14384,
+                  "read_bytes": 4818571264,
+                  "write_bytes": 53436416,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-469762048",
+                "elapsed_seconds": 24.581168995999178,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133885952,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25124,
+                  "VmRSS": 25124
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 19531,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 5916206437,
+                  "wchar": 84882277,
+                  "syscr": 153142,
+                  "syscw": 25149,
+                  "read_bytes": 5208322048,
+                  "write_bytes": 93495296,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-603979776",
+                "elapsed_seconds": 27.523014995000267,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133795840,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25132,
+                  "VmRSS": 25132
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 20554,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6188836197,
+                  "wchar": 109131501,
+                  "syscr": 186934,
+                  "syscw": 32326,
+                  "read_bytes": 5476573184,
+                  "write_bytes": 120201216,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-738197504",
+                "elapsed_seconds": 30.544740363999153,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133906432,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25132,
+                  "VmRSS": 25132
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 21600,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6461465957,
+                  "wchar": 133380725,
+                  "syscr": 220726,
+                  "syscw": 39503,
+                  "read_bytes": 5749415936,
+                  "write_bytes": 146907136,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-939524096",
+                "elapsed_seconds": 35.02305261199945,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133992448,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25132,
+                  "VmRSS": 25132
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 23163,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 6870402405,
+                  "wchar": 166617029,
+                  "syscr": 271412,
+                  "syscw": 49503,
+                  "read_bytes": 6158266368,
+                  "write_bytes": 183828480,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-1073741824",
+                "elapsed_seconds": 37.98192304099939,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134086656,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25132,
+                  "VmRSS": 25132
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 24206,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 7142987109,
+                  "wchar": 188019525,
+                  "syscr": 305195,
+                  "syscw": 55984,
+                  "read_bytes": 6430846976,
+                  "write_bytes": 207687680,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 38.708635213999514,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134025216,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25132,
+                  "VmRSS": 25132
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 24206,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 7142987109,
+                  "wchar": 188019557,
+                  "syscr": 305195,
+                  "syscw": 55988,
+                  "read_bytes": 6430846976,
+                  "write_bytes": 207687680,
+                  "cancelled_write_bytes": 0
+                }
+              }
+            ],
+            "full_sample_count": 19,
+            "cgroup_peak_bytes": 134217728,
+            "server_peak_rss_bytes": 25735168,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 24206,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T16:46:36.977426002Z",
+              "FinishedAt": "2026-12-19T16:47:15.351437033Z"
+            }
+          },
+          "passed": true
+        }
+      ],
+      "seed": {
+        "target_payload_bytes": 1073741824,
+        "target_jobs": 262144,
+        "phase": {
+          "name": "seed",
+          "container_id": "7c960a5e74dff642bc09296c368613d9b84ba20956b45053da2818886f8b0328",
+          "image_id": "sha256:ad2700ab90487816341f2b7ced3e3f7815170f34ba891b9f0599d35a35e0cab6",
+          "host_config": {
+            "Memory": 134217728,
+            "MemorySwap": 134217728,
+            "NanoCpus": 2000000000,
+            "PidsLimit": 64
+          },
+          "command": [
+            "--bind",
+            "0.0.0.0:6380",
+            "--data",
+            "/data/kiqme.redb",
+            "--cache-bytes",
+            "16777216",
+            "--max-frame",
+            "1048576",
+            "--max-args",
+            "4096",
+            "--max-connections",
+            "8"
+          ],
+          "startup_seconds": 0.41102192499965895,
+          "samples": [
+            {
+              "label": "ready",
+              "elapsed_seconds": 0.7568275769990578,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 10297344,
+              "memory.peak": 10297344,
+              "server_kib": {
+                "VmHWM": 4512,
+                "VmRSS": 4512
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 0,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-134217728",
+              "elapsed_seconds": 5.89710845999798,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134574080,
+              "server_kib": {
+                "VmHWM": 22192,
+                "VmRSS": 22192
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 827,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-268435456",
+              "elapsed_seconds": 11.11108471300031,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134610944,
+              "server_kib": {
+                "VmHWM": 22224,
+                "VmRSS": 22224
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 2203,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-402653184",
+              "elapsed_seconds": 15.936433419999958,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22316,
+                "VmRSS": 22316
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 3541,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-536870912",
+              "elapsed_seconds": 20.829288363998785,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134115328,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22376,
+                "VmRSS": 22376
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 4878,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-738197504",
+              "elapsed_seconds": 28.139463606999925,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134127616,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22460,
+                "VmRSS": 22460
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 6866,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-872415232",
+              "elapsed_seconds": 33.01393932700012,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22472,
+                "VmRSS": 22472
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 8231,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "enqueued-1006632960",
+              "elapsed_seconds": 37.92856980799843,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134217728,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22480,
+                "VmRSS": 22480
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 9531,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            },
+            {
+              "label": "all-enqueues-acknowledged",
+              "elapsed_seconds": 40.681812507998984,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134164480,
+              "memory.peak": 134623232,
+              "server_kib": {
+                "VmHWM": 22504,
+                "VmRSS": 22504
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 10219,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              }
+            }
+          ],
+          "full_sample_count": 18,
+          "cgroup_peak_bytes": 134623232,
+          "server_peak_rss_bytes": 23044096,
+          "oom_events": {
+            "low": 0,
+            "high": 0,
+            "max": 10219,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0
+          },
+          "exit_state": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 137,
+            "Error": "",
+            "StartedAt": "2026-12-19T16:33:26.965931892Z",
+            "FinishedAt": "2026-12-19T16:34:07.333048569Z"
+          }
+        },
+        "acknowledged_jobs": 262144,
+        "acknowledged_payload_bytes": 1073741824,
+        "enqueue_seconds": 39.57950088200232,
+        "ledger_bytes": 11534336
+      },
+      "seed_source_report": "/home/eric/src/kiqme/target/startup/cache-screen/report.json",
+      "snapshot_sha256": "59dc77aaac5887ba018cdd3ba3cfaf4eadd3945534ed13cc1d9983f57158c4f8",
+      "snapshot_bytes": 2281705472
+    },
+    "native_10g": {
+      "run_id": "f39af04aa67f356b",
+      "passed": true,
+      "image_id": "sha256:484d90b2a24e3a9af285a647e8844003f93efdcbc890919336d94ea7e88c582c",
+      "image_repo_digests": [],
+      "image_entrypoint": [
+        "/usr/local/bin/kiqme"
+      ],
+      "image_command": [
+        "--bind",
+        "0.0.0.0:6380",
+        "--data",
+        "/data/kiqme.redb",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096",
+        "--max-connections",
+        "8"
+      ],
+      "server_command": [
+        "--bind",
+        "0.0.0.0:6380",
+        "--data",
+        "/data/kiqme.redb",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096",
+        "--max-connections",
+        "8"
+      ],
+      "docker_version": "26.1.5+dfsg1",
+      "memory_limit_bytes": 134217728,
+      "swap_limit_bytes": 0,
+      "ledger_record_format": ">QI32s (id, payload length, full SHA-256)",
+      "config": {
+        "image": "kiqme-startup:final",
+        "output_dir": "target/startup/capacity-10g",
+        "sizes": [
+          10737418240
+        ],
+        "cache_bytes": null,
+        "payload_bytes": 4096,
+        "push_batch": 32,
+        "push_pipeline": 4,
+        "pop_pipeline": 64,
+        "sample_bytes": 67108864,
+        "startup_timeout": 1800
+      },
+      "stages": [
+        {
+          "target_payload_bytes": 10737418240,
+          "target_jobs": 2621440,
+          "payload_bytes_per_job": 4096,
+          "ledger": "target/startup/capacity-10g/stage-0-10737418240/acknowledged.bin",
+          "passed": true,
+          "phases": [
+            {
+              "name": "enqueue",
+              "container_id": "cba4b0c817ab88f2e887f4cee750df2b16f0ebbe51cad2c907bd0763d35a2fc3",
+              "image_id": "sha256:484d90b2a24e3a9af285a647e8844003f93efdcbc890919336d94ea7e88c582c",
+              "host_config": {
+                "Memory": 134217728,
+                "MemorySwap": 134217728,
+                "NanoCpus": 2000000000,
+                "PidsLimit": 64
+              },
+              "command": [
+                "--bind",
+                "0.0.0.0:6380",
+                "--data",
+                "/data/kiqme.redb",
+                "--cache-bytes",
+                "16777216",
+                "--max-frame",
+                "1048576",
+                "--max-args",
+                "4096",
+                "--max-connections",
+                "8"
+              ],
+              "startup_seconds": 0.4161048440000741,
+              "samples": [
+                {
+                  "label": "ready",
+                  "elapsed_seconds": 0.783362035999744,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 9609216,
+                  "memory.peak": 9728000,
+                  "server_kib": {
+                    "VmHWM": 4496,
+                    "VmRSS": 4496
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 0,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 54954,
+                    "wchar": 21637,
+                    "syscr": 54,
+                    "syscw": 30,
+                    "read_bytes": 0,
+                    "write_bytes": 28672,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "enqueued-1342177280",
+                  "elapsed_seconds": 50.41054423899914,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134029312,
+                  "memory.peak": 134631424,
+                  "server_kib": {
+                    "VmHWM": 22580,
+                    "VmRSS": 22580
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 12989,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 54954,
+                    "wchar": 3097655029,
+                    "syscr": 54,
+                    "syscw": 448346,
+                    "read_bytes": 81920,
+                    "write_bytes": 3136245760,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "enqueued-2684354560",
+                  "elapsed_seconds": 99.38277679999737,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134094848,
+                  "memory.peak": 134672384,
+                  "server_kib": {
+                    "VmHWM": 22904,
+                    "VmRSS": 22904
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 26563,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 59050,
+                    "wchar": 6204799333,
+                    "syscr": 55,
+                    "syscw": 898984,
+                    "read_bytes": 163840,
+                    "write_bytes": 6281973760,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "enqueued-4026531840",
+                  "elapsed_seconds": 148.116103114,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133996544,
+                  "memory.peak": 134688768,
+                  "server_kib": {
+                    "VmHWM": 22928,
+                    "VmRSS": 22928
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 39955,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 79530,
+                    "wchar": 9311943621,
+                    "syscr": 60,
+                    "syscw": 1349620,
+                    "read_bytes": 253952,
+                    "write_bytes": 9427701760,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "enqueued-5368709120",
+                  "elapsed_seconds": 196.93192720200022,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134090752,
+                  "memory.peak": 134688768,
+                  "server_kib": {
+                    "VmHWM": 23256,
+                    "VmRSS": 23256
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 53321,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 124586,
+                    "wchar": 12419083765,
+                    "syscr": 71,
+                    "syscw": 1800249,
+                    "read_bytes": 352256,
+                    "write_bytes": 12573425664,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "enqueued-6777995264",
+                  "elapsed_seconds": 248.35669796799993,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133992448,
+                  "memory.peak": 134688768,
+                  "server_kib": {
+                    "VmHWM": 23532,
+                    "VmRSS": 23532
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 67497,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 149162,
+                    "wchar": 15681585301,
+                    "syscr": 77,
+                    "syscw": 2273421,
+                    "read_bytes": 446464,
+                    "write_bytes": 15876440064,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "enqueued-8120172544",
+                  "elapsed_seconds": 297.2821978369975,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134037504,
+                  "memory.peak": 134688768,
+                  "server_kib": {
+                    "VmHWM": 23540,
+                    "VmRSS": 23540
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 81022,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 218794,
+                    "wchar": 18788729541,
+                    "syscr": 94,
+                    "syscw": 2724051,
+                    "read_bytes": 532480,
+                    "write_bytes": 19022168064,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "enqueued-9462349824",
+                  "elapsed_seconds": 348.01281902700066,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133926912,
+                  "memory.peak": 134688768,
+                  "server_kib": {
+                    "VmHWM": 23816,
+                    "VmRSS": 23816
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 94630,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 247466,
+                    "wchar": 21895873861,
+                    "syscr": 101,
+                    "syscw": 3174691,
+                    "read_bytes": 638976,
+                    "write_bytes": 22167896064,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "all-enqueues-acknowledged",
+                  "elapsed_seconds": 399.893008406998,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134033408,
+                  "memory.peak": 134688768,
+                  "server_kib": {
+                    "VmHWM": 24040,
+                    "VmRSS": 24040
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 107905,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 255658,
+                    "wchar": 24879609829,
+                    "syscr": 103,
+                    "syscw": 3610607,
+                    "read_bytes": 716800,
+                    "write_bytes": 25188286464,
+                    "cancelled_write_bytes": 0
+                  }
+                }
+              ],
+              "full_sample_count": 162,
+              "cgroup_peak_bytes": 134688768,
+              "server_peak_rss_bytes": 24616960,
+              "oom_events": {
+                "low": 0,
+                "high": 0,
+                "max": 107905,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "exit_state": {
+                "Status": "exited",
+                "Running": false,
+                "Paused": false,
+                "Restarting": false,
+                "OOMKilled": false,
+                "Dead": false,
+                "Pid": 0,
+                "ExitCode": 137,
+                "Error": "",
+                "StartedAt": "2026-12-19T16:47:16.542518972Z",
+                "FinishedAt": "2026-12-19T16:53:56.12700021Z"
+              }
+            },
+            {
+              "name": "recovery-and-drain",
+              "container_id": "1255b8f325251bd60441ac4cd9879c9157382be0e7360cb51b371eb193eb23b0",
+              "image_id": "sha256:484d90b2a24e3a9af285a647e8844003f93efdcbc890919336d94ea7e88c582c",
+              "host_config": {
+                "Memory": 134217728,
+                "MemorySwap": 134217728,
+                "NanoCpus": 2000000000,
+                "PidsLimit": 64
+              },
+              "command": [
+                "--bind",
+                "0.0.0.0:6380",
+                "--data",
+                "/data/kiqme.redb",
+                "--cache-bytes",
+                "16777216",
+                "--max-frame",
+                "1048576",
+                "--max-args",
+                "4096",
+                "--max-connections",
+                "8"
+              ],
+              "startup_seconds": 132.32974423999985,
+              "samples": [
+                {
+                  "label": "ready",
+                  "elapsed_seconds": 132.69663272800244,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133808128,
+                  "memory.peak": 134217728,
+                  "server_kib": {
+                    "VmHWM": 25088,
+                    "VmRSS": 25088
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 165975,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 49590678890,
+                    "wchar": 14085,
+                    "syscr": 347955,
+                    "syscw": 30,
+                    "read_bytes": 43494875136,
+                    "write_bytes": 28672,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "verified-1342177280",
+                  "elapsed_seconds": 162.14394850600002,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133976064,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26560,
+                    "VmRSS": 26560
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 176029,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 52316976490,
+                    "wchar": 267432733,
+                    "syscr": 685875,
+                    "syscw": 77799,
+                    "read_bytes": 46123913216,
+                    "write_bytes": 291852288,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "verified-2684354560",
+                  "elapsed_seconds": 195.68755007900108,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134008832,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26640,
+                    "VmRSS": 26640
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 185766,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 55043274090,
+                    "wchar": 511757885,
+                    "syscr": 1023795,
+                    "syscw": 149938,
+                    "read_bytes": 48850579456,
+                    "write_bytes": 560578560,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "verified-4026531840",
+                  "elapsed_seconds": 224.96272786900226,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134057984,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26640,
+                    "VmRSS": 26640
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 196197,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 57769571690,
+                    "wchar": 752650781,
+                    "syscr": 1361715,
+                    "syscw": 221224,
+                    "read_bytes": 51577122816,
+                    "write_bytes": 825876480,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "verified-5368709120",
+                  "elapsed_seconds": 254.53990084399993,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133595136,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26640,
+                    "VmRSS": 26640
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 206630,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 60495869290,
+                    "wchar": 993506493,
+                    "syscr": 1699635,
+                    "syscw": 292500,
+                    "read_bytes": 54303731712,
+                    "write_bytes": 1091133440,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "verified-6777995264",
+                  "elapsed_seconds": 285.0235666030021,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133812224,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26640,
+                    "VmRSS": 26640
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 217578,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 63358477674,
+                    "wchar": 1246412461,
+                    "syscr": 2054450,
+                    "syscw": 367346,
+                    "read_bytes": 57166512128,
+                    "write_bytes": 1369661440,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "verified-8120172544",
+                  "elapsed_seconds": 314.28049535600076,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133996544,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26640,
+                    "VmRSS": 26640
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 228011,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 66084775274,
+                    "wchar": 1487342557,
+                    "syscr": 2392370,
+                    "syscw": 438644,
+                    "read_bytes": 59892981760,
+                    "write_bytes": 1635000320,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "verified-9462349824",
+                  "elapsed_seconds": 343.59141629200167,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 134172672,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26640,
+                    "VmRSS": 26640
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 238444,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 68811072874,
+                    "wchar": 1728198309,
+                    "syscr": 2730290,
+                    "syscw": 509925,
+                    "read_bytes": 62619652096,
+                    "write_bytes": 1900257280,
+                    "cancelled_write_bytes": 0
+                  }
+                },
+                {
+                  "label": "drained-and-verified",
+                  "elapsed_seconds": 376.0916668880018,
+                  "memory.max": 134217728,
+                  "memory.swap.max": 0,
+                  "memory.current": 133750784,
+                  "memory.peak": 134221824,
+                  "server_kib": {
+                    "VmHWM": 26640,
+                    "VmRSS": 26640
+                  },
+                  "memory.events": {
+                    "low": 0,
+                    "high": 0,
+                    "max": 248340,
+                    "oom": 0,
+                    "oom_kill": 0,
+                    "oom_group_kill": 0
+                  },
+                  "server_io": {
+                    "rchar": 71401002346,
+                    "wchar": 1951023741,
+                    "syscr": 3051303,
+                    "syscw": 576188,
+                    "read_bytes": 65209528320,
+                    "write_bytes": 2146263040,
+                    "cancelled_write_bytes": 0
+                  }
+                }
+              ],
+              "full_sample_count": 162,
+              "cgroup_peak_bytes": 134221824,
+              "server_peak_rss_bytes": 27279360,
+              "oom_events": {
+                "low": 0,
+                "high": 0,
+                "max": 248340,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "exit_state": {
+                "Status": "exited",
+                "Running": false,
+                "Paused": false,
+                "Restarting": false,
+                "OOMKilled": false,
+                "Dead": false,
+                "Pid": 0,
+                "ExitCode": 137,
+                "Error": "",
+                "StartedAt": "2026-12-19T16:53:57.000622251Z",
+                "FinishedAt": "2026-12-19T17:00:12.764279861Z"
+              }
+            }
+          ],
+          "acknowledged_jobs": 2621440,
+          "acknowledged_payload_bytes": 10737418240,
+          "enqueue_seconds": 398.7545174359984,
+          "ledger_bytes": 115343360,
+          "verified_jobs": 2621440,
+          "verified_payload_bytes": 10737418240,
+          "drain_seconds": 243.03005226800087,
+          "ledger_sha256": "c451ed93f9776b7743b768eb85feb20b4d3ee41e2ef5549171284786714099f1",
+          "database_file_bytes": 22036881408
+        }
+      ]
+    },
+    "final_10g": {
+      "passed": true,
+      "image_id": "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+      "memory_limit_bytes": 134217728,
+      "swap_limit_bytes": 0,
+      "config": {
+        "image": "kiqme-startup:final-v2",
+        "output_dir": "target/startup/full10g-final",
+        "seed_report": null,
+        "bytes": 10737418240,
+        "cache_mib": [
+          16
+        ],
+        "trials": 1,
+        "drain": true,
+        "payload_bytes": 4096,
+        "push_batch": 32,
+        "push_pipeline": 4,
+        "pop_pipeline": 64,
+        "sample_bytes": 67108864,
+        "startup_timeout": 1800
+      },
+      "trials": [
+        {
+          "cache_mib": 16,
+          "trial": 0,
+          "copy_seconds": 140.98395624000113,
+          "drop_owned_file_cache_requested": true,
+          "stage": {
+            "target_payload_bytes": 10737418240,
+            "target_jobs": 2621440,
+            "acknowledged_jobs": 2621440,
+            "acknowledged_payload_bytes": 10737418240,
+            "enqueue_seconds": 440.74537665000025,
+            "ledger_bytes": 115343360,
+            "verified_jobs": 2621440,
+            "verified_payload_bytes": 10737418240,
+            "drain_seconds": 238.7166216580008
+          },
+          "phase": {
+            "name": "recovery",
+            "container_id": "e3b000f906777940dbf4be774629a824b13d52eb46ef384a0a38c4a85d16ac0b",
+            "image_id": "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+            "host_config": {
+              "Memory": 134217728,
+              "MemorySwap": 134217728,
+              "NanoCpus": 2000000000,
+              "PidsLimit": 64
+            },
+            "command": [
+              "--bind",
+              "0.0.0.0:6380",
+              "--data",
+              "/data/kiqme.redb",
+              "--cache-bytes",
+              "16777216",
+              "--max-frame",
+              "1048576",
+              "--max-args",
+              "4096",
+              "--max-connections",
+              "8"
+            ],
+            "startup_seconds": 137.30524965800214,
+            "samples": [
+              {
+                "label": "ready",
+                "elapsed_seconds": 137.67112198700124,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133681152,
+                "memory.peak": 134217728,
+                "server_kib": {
+                  "VmHWM": 25136,
+                  "VmRSS": 25136
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 173080,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 49590678881,
+                  "wchar": 14085,
+                  "syscr": 347956,
+                  "syscw": 30,
+                  "read_bytes": 45278289920,
+                  "write_bytes": 28672,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-1342177280",
+                "elapsed_seconds": 167.08366593900064,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133959680,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 183313,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 52316976481,
+                  "wchar": 269208141,
+                  "syscr": 685876,
+                  "syscw": 78318,
+                  "read_bytes": 47953141760,
+                  "write_bytes": 293789696,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-2684354560",
+                "elapsed_seconds": 196.5435685600023,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133931008,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 193751,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 55043274081,
+                  "wchar": 515194245,
+                  "syscr": 1023796,
+                  "syscw": 150938,
+                  "read_bytes": 50681057280,
+                  "write_bytes": 564342784,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-4093640704",
+                "elapsed_seconds": 227.25147029900108,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134057984,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 204712,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 57905886561,
+                  "wchar": 769848229,
+                  "syscr": 1378612,
+                  "syscw": 226300,
+                  "read_bytes": 53545246720,
+                  "write_bytes": 844795904,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-5435817984",
+                "elapsed_seconds": 256.56015562200264,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133914624,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 215156,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 60632180065,
+                  "wchar": 1012340437,
+                  "syscr": 1716531,
+                  "syscw": 298066,
+                  "read_bytes": 56273084416,
+                  "write_bytes": 1111855104,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-6777995264",
+                "elapsed_seconds": 288.7875541829999,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134062080,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 225597,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 63358477665,
+                  "wchar": 1254832701,
+                  "syscr": 2054451,
+                  "syscw": 369839,
+                  "read_bytes": 59000844288,
+                  "write_bytes": 1378914304,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-8187281408",
+                "elapsed_seconds": 319.6500344289998,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 133898240,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 236562,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 66221090145,
+                  "wchar": 1509486733,
+                  "syscr": 2409267,
+                  "syscw": 445207,
+                  "read_bytes": 61865033728,
+                  "write_bytes": 1659367424,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "verified-9529458688",
+                "elapsed_seconds": 349.21656433300086,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134103040,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 246837,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 68947387745,
+                  "wchar": 1751978973,
+                  "syscr": 2747187,
+                  "syscw": 516977,
+                  "read_bytes": 64550010880,
+                  "write_bytes": 1926426624,
+                  "cancelled_write_bytes": 0
+                }
+              },
+              {
+                "label": "checked",
+                "elapsed_seconds": 377.12262429100156,
+                "memory.max": 134217728,
+                "memory.swap.max": 0,
+                "memory.current": 134164480,
+                "memory.peak": 134221824,
+                "server_kib": {
+                  "VmHWM": 26660,
+                  "VmRSS": 26660
+                },
+                "memory.events": {
+                  "low": 0,
+                  "high": 0,
+                  "max": 256246,
+                  "oom": 0,
+                  "oom_kill": 0,
+                  "oom_group_kill": 0
+                },
+                "server_io": {
+                  "rchar": 71401002337,
+                  "wchar": 1964196813,
+                  "syscr": 3051304,
+                  "syscw": 580104,
+                  "read_bytes": 67004977152,
+                  "write_bytes": 2160754688,
+                  "cancelled_write_bytes": 0
+                }
+              }
+            ],
+            "full_sample_count": 163,
+            "cgroup_peak_bytes": 134221824,
+            "server_peak_rss_bytes": 27299840,
+            "oom_events": {
+              "low": 0,
+              "high": 0,
+              "max": 256246,
+              "oom": 0,
+              "oom_kill": 0,
+              "oom_group_kill": 0
+            },
+            "exit_state": {
+              "Status": "exited",
+              "Running": false,
+              "Paused": false,
+              "Restarting": false,
+              "OOMKilled": false,
+              "Dead": false,
+              "Pid": 0,
+              "ExitCode": 137,
+              "Error": "",
+              "StartedAt": "2026-12-19T17:07:49.18180602Z",
+              "FinishedAt": "2026-12-19T17:14:05.421471807Z"
+            }
+          },
+          "passed": true
+        }
+      ],
+      "seed": {
+        "target_payload_bytes": 10737418240,
+        "target_jobs": 2621440,
+        "phase": {
+          "name": "seed",
+          "container_id": "1dd4eee1e3ef59c62062e7a328f55deb96fc58fb61cce8768b29c473cf4b881f",
+          "image_id": "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+          "host_config": {
+            "Memory": 134217728,
+            "MemorySwap": 134217728,
+            "NanoCpus": 2000000000,
+            "PidsLimit": 64
+          },
+          "command": [
+            "--bind",
+            "0.0.0.0:6380",
+            "--data",
+            "/data/kiqme.redb",
+            "--cache-bytes",
+            "16777216",
+            "--max-frame",
+            "1048576",
+            "--max-args",
+            "4096",
+            "--max-connections",
+            "8"
+          ],
+          "startup_seconds": 0.38269767799647525,
+          "samples": [
+            {
+              "label": "ready",
+              "elapsed_seconds": 0.6343185949990584,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 10248192,
+              "memory.peak": 10248192,
+              "server_kib": {
+                "VmHWM": 4404,
+                "VmRSS": 4404
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 0,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 54939,
+                "wchar": 21637,
+                "syscr": 55,
+                "syscw": 30,
+                "read_bytes": 53248,
+                "write_bytes": 28672,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "enqueued-1342177280",
+              "elapsed_seconds": 56.433026147999044,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 133865472,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 22492,
+                "VmRSS": 22492
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 12395,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 54939,
+                "wchar": 3097655005,
+                "syscr": 55,
+                "syscw": 448343,
+                "read_bytes": 200704,
+                "write_bytes": 3136245760,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "enqueued-2684354560",
+              "elapsed_seconds": 112.26910613399741,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 133967872,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 22792,
+                "VmRSS": 22792
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 25340,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 59035,
+                "wchar": 6204799373,
+                "syscr": 56,
+                "syscw": 898989,
+                "read_bytes": 323584,
+                "write_bytes": 6281973760,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "enqueued-4026531840",
+              "elapsed_seconds": 167.98562174599647,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134033408,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 22820,
+                "VmRSS": 22820
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 38128,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 79516,
+                "wchar": 9311943773,
+                "syscr": 62,
+                "syscw": 1349639,
+                "read_bytes": 462848,
+                "write_bytes": 9427701760,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "enqueued-5368709120",
+              "elapsed_seconds": 223.14694802199665,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134053888,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 23148,
+                "VmRSS": 23148
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 51535,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 124572,
+                "wchar": 12419083989,
+                "syscr": 73,
+                "syscw": 1800277,
+                "read_bytes": 610304,
+                "write_bytes": 12573425664,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "enqueued-6777995264",
+              "elapsed_seconds": 274.4115458369997,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 133926912,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 23440,
+                "VmRSS": 23440
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 65415,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 149148,
+                "wchar": 15681585469,
+                "syscr": 79,
+                "syscw": 2273442,
+                "read_bytes": 741376,
+                "write_bytes": 15876440064,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "enqueued-8120172544",
+              "elapsed_seconds": 323.0504007089985,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 134012928,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 23436,
+                "VmRSS": 23436
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 78554,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 218780,
+                "wchar": 18788729749,
+                "syscr": 96,
+                "syscw": 2724077,
+                "read_bytes": 888832,
+                "write_bytes": 19022168064,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "enqueued-9462349824",
+              "elapsed_seconds": 380.0459283309974,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 133804032,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 23676,
+                "VmRSS": 23676
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 91878,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 247452,
+                "wchar": 21895874125,
+                "syscr": 103,
+                "syscw": 3174724,
+                "read_bytes": 1007616,
+                "write_bytes": 22167896064,
+                "cancelled_write_bytes": 0
+              }
+            },
+            {
+              "label": "all-enqueues-acknowledged",
+              "elapsed_seconds": 441.67668070999935,
+              "memory.max": 134217728,
+              "memory.swap.max": 0,
+              "memory.current": 133902336,
+              "memory.peak": 134717440,
+              "server_kib": {
+                "VmHWM": 23980,
+                "VmRSS": 23980
+              },
+              "memory.events": {
+                "low": 0,
+                "high": 0,
+                "max": 104616,
+                "oom": 0,
+                "oom_kill": 0,
+                "oom_group_kill": 0
+              },
+              "server_io": {
+                "rchar": 255644,
+                "wchar": 24879610141,
+                "syscr": 105,
+                "syscw": 3610646,
+                "read_bytes": 1159168,
+                "write_bytes": 25188286464,
+                "cancelled_write_bytes": 0
+              }
+            }
+          ],
+          "full_sample_count": 162,
+          "cgroup_peak_bytes": 134717440,
+          "server_peak_rss_bytes": 24555520,
+          "oom_events": {
+            "low": 0,
+            "high": 0,
+            "max": 104616,
+            "oom": 0,
+            "oom_kill": 0,
+            "oom_group_kill": 0
+          },
+          "exit_state": {
+            "Status": "exited",
+            "Running": false,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 0,
+            "ExitCode": 137,
+            "Error": "",
+            "StartedAt": "2026-12-19T16:57:06.070139981Z",
+            "FinishedAt": "2026-12-19T17:04:27.463513169Z"
+          }
+        },
+        "acknowledged_jobs": 2621440,
+        "acknowledged_payload_bytes": 10737418240,
+        "enqueue_seconds": 440.74537665000025,
+        "ledger_bytes": 115343360
+      },
+      "snapshot_sha256": "bcbce05ec6970dea3134da1bef49c9ed7c09e852017723f024f2433fc55573d1",
+      "snapshot_bytes": 23622402048
+    }
+  },
+  "sample_selection": "Up to nine evenly spaced samples per phase, including first/last; all raw samples checked, lifetime peaks/OOM counters retained",
+  "final_binary_sha256": "3c3bf73953e5ee93d07a7c29f57e4ec1d4412b32f9b5e5430914daf2fbb1e73e"
+}
