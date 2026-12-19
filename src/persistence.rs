@@ -9,7 +9,7 @@ use std::{
 
 const RECORDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kiqme_records");
 const SCHEMA: TableDefinition<u8, u64> = TableDefinition::new("kiqme_schema");
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 type Databases = [HashMap<Data, Entry>; 16];
 pub(crate) type Change = (Vec<u8>, Option<Vec<u8>>);
 pub(crate) struct Persistence {
@@ -49,6 +49,9 @@ impl Persistence {
                     "unsupported kiqme storage schema version",
                 ));
             }
+            write
+                .open_table(crate::disk_list::ELEMENTS)
+                .map_err(error)?;
             let records = write.open_table(RECORDS).map_err(error)?;
             if version.is_none() {
                 if !records.is_empty().map_err(error)? {
@@ -80,11 +83,6 @@ impl Persistence {
                         strings.insert((db, key.to_vec()));
                         *v = data.to_vec();
                     }
-                    (Value::List(v), 2) if identity.len() == 16 => {
-                        let id = (u128::from_be_bytes(identity.try_into().map_err(|_| invalid())?)
-                            ^ (1u128 << 127)) as i128;
-                        v.0.push_back((id, data.to_vec()));
-                    }
                     (Value::Hash(v), 3) => {
                         v.0.insert(identity.to_vec(), data.to_vec());
                     }
@@ -108,13 +106,33 @@ impl Persistence {
             for (key, entry) in entries {
                 let valid = match &entry.value {
                     Value::String(_) => strings.contains(&(db, key.clone())),
-                    Value::List(v) => !v.is_empty(),
+                    Value::List(_) => false,
+                    Value::DiskList(v) => v.valid(),
                     Value::Hash(v) => !v.is_empty(),
                     Value::Set(v) => !v.is_empty(),
                     Value::SortedSet(v) => !v.is_empty(),
                 };
                 if !valid {
                     return Err(invalid());
+                }
+            }
+        }
+        {
+            let read = db.begin_read().map_err(error)?;
+            let elements = read.open_table(crate::disk_list::ELEMENTS).map_err(error)?;
+            for (db, entries) in maps.iter().enumerate() {
+                for (key, entry) in entries {
+                    if let Value::DiskList(list) = &entry.value {
+                        for position in [list.left, list.right] {
+                            if elements
+                                .get(crate::disk_list::element_key(db, key, position)?.as_slice())
+                                .map_err(error)?
+                                .is_none()
+                            {
+                                return Err(invalid());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -131,32 +149,20 @@ impl Persistence {
             maps,
         ))
     }
-    pub(crate) fn commit(&self, changes: &[Change]) -> io::Result<()> {
-        if changes.is_empty() {
-            return Ok(());
-        }
+    pub(crate) fn begin(&self) -> io::Result<redb::WriteTransaction> {
+        let mut write = self.db.begin_write().map_err(error)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(error)?;
+        Ok(write)
+    }
+    pub(crate) fn finish(&self, write: redb::WriteTransaction) -> io::Result<()> {
         #[cfg(test)]
         if self
             .fail_commit
             .swap(false, std::sync::atomic::Ordering::Relaxed)
         {
             return Err(io::Error::other("injected storage commit failure"));
-        }
-        let mut write = self.db.begin_write().map_err(error)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(error)?;
-        {
-            let mut table = write.open_table(RECORDS).map_err(error)?;
-            for (key, value) in changes {
-                if let Some(value) = value {
-                    table
-                        .insert(key.as_slice(), value.as_slice())
-                        .map_err(error)?;
-                } else {
-                    table.remove(key.as_slice()).map_err(error)?;
-                }
-            }
         }
         #[cfg(test)]
         let pause = self.pause.lock().unwrap().take();
@@ -172,7 +178,20 @@ impl Persistence {
         Ok(())
     }
 }
-fn prefix(db: usize, key: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn apply(write: &redb::WriteTransaction, changes: &[Change]) -> io::Result<()> {
+    let mut table = write.open_table(RECORDS).map_err(error)?;
+    for (key, value) in changes {
+        if let Some(value) = value {
+            table
+                .insert(key.as_slice(), value.as_slice())
+                .map_err(error)?;
+        } else {
+            table.remove(key.as_slice()).map_err(error)?;
+        }
+    }
+    Ok(())
+}
+pub(crate) fn prefix(db: usize, key: &[u8]) -> io::Result<Vec<u8>> {
     let len = u32::try_from(key.len()).map_err(|_| invalid())?;
     let mut out = vec![db as u8];
     out.extend_from_slice(&len.to_be_bytes());
@@ -201,16 +220,22 @@ fn decode_meta(data: &[u8]) -> io::Result<Entry> {
     }
     let value = match data[0] {
         1 => Value::String(vec![]),
-        2 => Value::List(Default::default()),
+
         3 => Value::Hash(Default::default()),
         4 => Value::Set(Default::default()),
         5 => Value::SortedSet(Default::default()),
+        6 => Value::DiskList(crate::disk_list::List::decode(data)?),
         _ => return Err(invalid()),
     };
-    let expires = match (data[1], data.len()) {
+    let meta_len = if data[0] == 6 {
+        data.len() - 48
+    } else {
+        data.len()
+    };
+    let expires = match (data[1], meta_len) {
         (0, 2) => None,
         (1, 18) => {
-            let ns = u128::from_be_bytes(data[2..].try_into().map_err(|_| invalid())?);
+            let ns = u128::from_be_bytes(data[2..18].try_into().map_err(|_| invalid())?);
             let secs = u64::try_from(ns / 1_000_000_000).map_err(|_| invalid())?;
             Some(
                 UNIX_EPOCH
@@ -231,6 +256,7 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
     let tag = match &entry.value {
         Value::String(_) => 1,
         Value::List(_) => 2,
+        Value::DiskList(_) => 6,
         Value::Hash(_) => 3,
         Value::Set(_) => 4,
         Value::SortedSet(_) => 5,
@@ -244,6 +270,9 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
                 .to_be_bytes(),
         );
     }
+    if let Value::DiskList(list) = &entry.value {
+        list.encode(&mut meta);
+    }
     let mut meta_key = prefix.clone();
     meta_key.push(0);
     out.insert(meta_key, meta);
@@ -255,6 +284,7 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
     };
     match &entry.value {
         Value::String(v) => add(&[], v),
+        Value::DiskList(_) => (),
         Value::List(v) => {
             for (id, value) in &v.0 {
                 add(&((*id as u128) ^ (1u128 << 127)).to_be_bytes(), value);
@@ -278,45 +308,6 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
     }
     Ok(out)
 }
-pub(crate) fn list_changes(
-    db: usize,
-    key: &[u8],
-    before_expires: Option<std::time::SystemTime>,
-    after_expires: Option<Option<std::time::SystemTime>>,
-    delta: &crate::list::Delta,
-    changes: &mut Vec<Change>,
-) -> io::Result<()> {
-    let mut prefix = prefix(db, key)?;
-    prefix.push(2);
-    for (id, (before, after)) in &delta.0 {
-        if before == after {
-            continue;
-        }
-        let mut key = prefix.clone();
-        key.extend_from_slice(&((*id as u128) ^ (1u128 << 127)).to_be_bytes());
-        changes.push((key, after.clone()));
-    }
-    match after_expires {
-        None => {
-            *prefix.last_mut().unwrap() = 0;
-            changes.push((prefix, None));
-        }
-        Some(expires) if expires != before_expires => {
-            let entry = Entry {
-                value: Value::List(Default::default()),
-                expires,
-            };
-            changes.extend(
-                records(db, key, Some(&entry))?
-                    .into_iter()
-                    .map(|(k, v)| (k, Some(v))),
-            );
-        }
-        _ => (),
-    }
-    Ok(())
-}
-
 pub(crate) fn diff(
     db: usize,
     key: &[u8],

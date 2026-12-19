@@ -621,3 +621,80 @@ async fn expiry_options_validate_before_lookup_and_execute_as_runtime_errors() {
         }
     }
 }
+
+#[tokio::test]
+async fn direct_lists_preserve_resp_versions_exec_errors_and_blocking_order() {
+    for resp3 in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("direct-wire.redb");
+        let store = Store::open(&path).unwrap();
+        let (mut worker, worker_task) = connect(&store);
+        let (mut producer, producer_task) = connect(&store);
+        if resp3 {
+            send(&mut worker, "HELLO 3\nPING").await;
+            timeout(Duration::from_secs(5), async {
+                let mut hello = Vec::new();
+                while !hello.ends_with(b"+PONG\r\n") {
+                    hello.push(worker.read_u8().await.unwrap());
+                }
+            })
+            .await
+            .unwrap();
+        }
+        send(&mut worker, "BRPOP first second 0\nLLEN first").await;
+        assert!(
+            timeout(Duration::from_millis(20), worker.read_u8())
+                .await
+                .is_err()
+        );
+        send(&mut producer, "MULTI\nRPUSH second s\nRPUSH first a b\nLRANGE first 0 -1\nLREM first bad a\nSET marker yes\nEXEC").await;
+        expect(&mut producer, b"+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*5\r\n:1\r\n:2\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n-ERR value is not an integer or out of range\r\n+OK\r\n").await;
+        expect(&mut worker, b"*2\r\n$5\r\nfirst\r\n$1\r\nb\r\n:1\r\n").await;
+        send(&mut worker, "RPOP first\nRPOP first").await;
+        expect(
+            &mut worker,
+            if resp3 {
+                b"$1\r\na\r\n_\r\n"
+            } else {
+                b"$1\r\na\r\n$-1\r\n"
+            },
+        )
+        .await;
+        close(worker, worker_task).await;
+        close(producer, producer_task).await;
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let (mut c, task) = connect(&store);
+        send(&mut c, "GET marker\nRPOP second\nEXISTS first").await;
+        expect(&mut c, b"$3\r\nyes\r\n$1\r\ns\r\n:0\r\n").await;
+        close(c, task).await;
+    }
+}
+
+#[test]
+fn prototype_rejects_schema_one_without_migrating_it() {
+    use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old-schema.redb");
+    let db = redb::Database::create(&path).unwrap();
+    let tx = db.begin_write().unwrap();
+    tx.open_table(TableDefinition::<u8, u64>::new("kiqme_schema"))
+        .unwrap()
+        .insert(0, 1)
+        .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    assert!(Store::open(&path).is_err());
+    let db = redb::Database::open(&path).unwrap();
+    assert_eq!(
+        db.begin_read()
+            .unwrap()
+            .open_table(TableDefinition::<u8, u64>::new("kiqme_schema"))
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .unwrap()
+            .value(),
+        1
+    );
+}
