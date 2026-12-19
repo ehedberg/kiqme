@@ -2,3 +2,5 @@
 /sidekiq-commands.log
 
 /kiqme.redb
+
+/ci/__pycache__/
