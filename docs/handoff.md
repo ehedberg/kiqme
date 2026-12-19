@@ -812,3 +812,24 @@ removes completed trial copies. Final raw evidence/source are under ignored
 `target/startup/full10g-final/`; original backend cache comparisons remain under
 `target/startup/cache-screen/` and `baseline-confirm/`. The original capacity
 report remains historical evidence rather than being overwritten.
+
+## Standard Sidekiq protocol benchmark smoke (December 19, 2026)
+
+Adopt `redis-performance/sidekiq-benchmark` for regular Sidekiq queue-throughput
+comparisons; reproduction is in README. The locally available image
+`sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d`
+ran successfully against the release binary at 7f3a741 in native memory and
+persistent modes. Each mode completed 50,000 jobs at 10/50/100/200 workers, no
+errors/timeouts, and 50,000 latency samples per trial. Commands and raw tool
+results are retained in [sidekiq-benchmark-smoke.json](sidekiq-benchmark-smoke.json).
+Use the image ID in that JSON as authoritative provenance.
+
+These are compatibility/performance smokes, not isolated comparisons: another
+benchmark container was active on the host, there was one trial per worker
+count, no warmup and no server cgroup limit. Native servers used 512 connection
+admission to accommodate 200 workers and fresh disposable database files. The
+reported jobs/s covers worker drain, excluding prefill; job latency includes
+queue waiting. Automatic redis-7.0.0 labels reflect kiqme's INFO compatibility
+version; pass an explicit --tag in future runs. This benchmark uses Rust
+Sidekiq-protocol workers and omits some Ruby metrics housekeeping. Keep the Ruby
+suite, command microbenchmarks and crash/capacity gates for their separate roles.
