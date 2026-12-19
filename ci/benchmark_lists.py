@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import select
+import shutil
 import socket
 import statistics
 import subprocess
@@ -95,6 +96,9 @@ class Server:
             self.process.wait()
             raise
 
+    def prepare_restart(self):
+        pass
+
     def stop(self):
         self.client.close()
         self.process.terminate()
@@ -112,9 +116,15 @@ def summary(samples):
     }
 
 
-def trial(binary, path, depth, args):
+def storage_bytes(path):
+    if path.is_dir():
+        return sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
+    return path.stat().st_size
+
+
+def trial(binary, path, depth, args, server_factory=Server):
     payload = b"x" * args.payload_bytes
-    server = Server(binary, path if args.storage == "persistent" else None)
+    server = server_factory(binary, path if args.storage == "persistent" else None)
     try:
         result = {"empty_start_ms": server.start_ms, "empty_memory": memory(server.process.pid)}
         client = server.client
@@ -125,10 +135,11 @@ def trial(binary, path, depth, args):
             assert client.request("RPUSH", "queue:bench", *([payload] * (end - n))) == end
         result["seed_seconds"] = time.perf_counter() - start
         result["loaded_memory"] = memory(server.process.pid)
-        result["file_mib"] = path.stat().st_size / 1024**2 if args.storage == "persistent" else None
+        result["file_mib"] = storage_bytes(path) / 1024**2 if args.storage == "persistent" else None
         if args.storage == "persistent":
+            server.prepare_restart()
             server.stop()
-            server = Server(binary, path)
+            server = server_factory(binary, path)
             result["restart_ms"] = server.start_ms
             result["restart_memory"] = memory(server.process.pid)
         else:
@@ -185,7 +196,10 @@ def trial(binary, path, depth, args):
     finally:
         server.stop()
     if args.storage == "persistent":
-        path.unlink()
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
     return result
 
 

@@ -698,3 +698,28 @@ cache residency. A five-trial memory-mode follow-up reversed the initial sample'
 pop-throughput reduction; those timings do not establish a stable deque-path
 regression or improvement. Improving deep pagination/rank access is the most
 obvious next design experiment before considering this for main.
+
+**Actual Redis comparison · December 19, 2026.** The same saved prototype binary
+was compared with local Redis 8.12.2 / jemalloc 5.3.0 at one million 512-byte jobs,
+three sequential trials per mode. Modes: kiqme redb/memory, Redis AOF always,
+AOF everysec and persistence disabled. The adapter `ci/benchmark_redis_lists.py`
+reuses the original workload, verifies owned process IDs/configuration, disables
+Redis snapshots/automatic AOF rewrites, and performs a WAITAOF setup barrier
+before measuring AOF recovery. Existing Redis services are untouched.
+
+Against Redis AOF always (closest durable-before-reply policy), kiqme's median
+LPUSH/RPOP is 1.501 / 1.678 ms versus Redis 1.813 / 1.796 ms. Redis pipeline-64
+LPUSH/RPOP throughput is 2.52× / 1.39× higher; its middle 50-job page is about
+395× faster (0.286 versus 112.921 ms). Redis uses less RSS in this workload:
+550 versus 598 MiB loaded, 549 versus 906 MiB after the mixed workload. Warm
+restart is 1.77 versus 2.43 s with fresh unrewritten AOF setup logs. Redis everysec
+and no-persistence single writes are roughly 0.08 ms, with different durability.
+See [the report](redis-lists-benchmark.md) and [summaries](redis-lists-results.json)
+for tail latencies, per-trial values, settings and reproducible commands. Raw
+samples remain under ignored `target/direct-lists/redis-final/`.
+
+No Rust server code changed for this comparison. All five modes passed a reduced
+smoke and every response/recovered queue length was checked during the full runs.
+These are one-client, warm-cache samples, not maximum-capacity or beyond-RAM
+results. The memory-only modes are in the same general range; do not infer a
+universal server ranking from the client-limited pipeline rates.

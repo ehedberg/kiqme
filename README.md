@@ -13,7 +13,8 @@ On this prototype branch, persistent lists live directly in redb; memory mode
 retains `VecDeque`. Schema 2 rejects schema-1 files without migration. Use a fresh
 file when comparing branches. List pushes/pops change individual records; only
 list metadata stays in the in-memory keyspace. Deep list pagination walks records.
-See [the prototype and matched benchmarks](docs/direct-lists-benchmark.md).
+See [the prototype and matched benchmarks](docs/direct-lists-benchmark.md) and
+[the comparison with actual Redis](docs/redis-lists-benchmark.md).
 See [storage design, format and limits](docs/storage.md). There is no authentication.
 
 ## Supported command subset

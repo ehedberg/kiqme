@@ -15,6 +15,10 @@ storage cache grows (1171 versus 906 MiB). The memory advantage depends on workl
 and cache residency. This is a capacity/startup tradeoff with a substantial deep
 pagination cost; it is not a general throughput improvement.
 
+For an actual Redis comparison using the same workload and saved prototype
+binary, see [Redis versus the prototype](redis-lists-benchmark.md), including
+AOF `always`, AOF `everysec`, and memory-only configurations.
+
 ## Method
 
 Baseline: `56e853983a0137b0616aebedc99568dbd908afe8` on main. Branch:
