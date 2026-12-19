@@ -1,0 +1,9 @@
+# Test-only runtime image. Build the release binary on the Linux host first.
+# Python is used only by the cgroup sampler, never by the queue server.
+FROM python:3.13-slim
+COPY target/release/kiqme /usr/local/bin/kiqme
+ENV MALLOC_ARENA_MAX=2
+WORKDIR /data
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/kiqme"]
+CMD ["--bind", "0.0.0.0:6380", "--data", "/data/kiqme.redb", "--cache-bytes", "16777216", "--max-frame", "1048576", "--max-args", "4096", "--max-connections", "8"]

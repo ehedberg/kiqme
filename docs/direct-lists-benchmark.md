@@ -1,5 +1,9 @@
 # Direct redb-backed list prototype · December 19, 2026
 
+These measurements use the saved earlier binary with a 1 GiB page cache. The
+later [capacity profile](memory-capacity.md) defaults to 16 MiB and smaller writer
+budgets; its performance has not been inferred from these historical timings.
+
 Persistent lists use redb directly; memory mode retains VecDeque. This experiment
 removes the persistent list's resident payload copy and element rollback journal.
 Metadata, expiry and non-list value mutations still have small/full before-images,

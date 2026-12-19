@@ -225,7 +225,7 @@ pub async fn serve(
                             ));
                             input.advance(consumed);
                             size += consumed;
-                            if requests.len() >= 64 || size >= 1024 * 1024 {
+                            if requests.len() >= 64 || size >= 256 * 1024 {
                                 break;
                             }
                         }

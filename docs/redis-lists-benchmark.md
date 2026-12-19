@@ -1,5 +1,9 @@
 # Direct-list prototype versus Redis · December 19, 2026
 
+These measurements use the saved earlier binary with a 1 GiB page cache. The
+later [capacity profile](memory-capacity.md) defaults to 16 MiB and smaller writer
+budgets; its performance has not been inferred from these historical timings.
+
 This compares the saved direct-list prototype binary with the actual local
 Redis server. These are measured workloads, not projected Redis performance.
 The kiqme code/binary is unchanged from the [prototype experiment](direct-lists-benchmark.md).

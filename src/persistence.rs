@@ -32,8 +32,9 @@ fn invalid() -> io::Error {
     )
 }
 impl Persistence {
-    pub(crate) fn open(path: &Path) -> io::Result<(Self, Databases)> {
+    pub(crate) fn open(path: &Path, cache_bytes: usize) -> io::Result<(Self, Databases)> {
         let mut builder = redb::Database::builder();
+        builder.set_cache_size(cache_bytes);
         builder.set_check_integrity_on_open(true);
         let db = builder.create(path).map_err(error)?;
         let mut write = db.begin_write().map_err(error)?;

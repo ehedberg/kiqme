@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      full_capacity:
+        description: 'Run the 64 MiB / 1 GiB / 10 GiB capacity ladder under 128 MiB'
+        type: boolean
+        default: false
   schedule:
     - cron: '17 6 * * *'
 
@@ -36,12 +41,15 @@ jobs:
         run: cargo fmt --check
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check the acknowledgement verifier's failure cases
+        run: python3 -m unittest discover -s ci -p test_memory_capacity.py
       - name: Run tests
         run: cargo test --locked --all-targets
       - name: Run loopback TCP tests
         run: |
           cargo test --locked --test resp -- --ignored
           cargo test --locked --test persistence -- --ignored
+          cargo test --locked --test resource_limits -- --ignored
 
   sidekiq:
     name: Sidekiq / ${{ matrix.sidekiq.name }} / ${{ matrix.storage }}
@@ -97,5 +105,45 @@ jobs:
         with:
           name: sidekiq-${{ matrix.sidekiq.name }}-${{ matrix.storage }}-diagnostics
           path: kiqme/target/ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  capacity:
+    name: Queue capacity / 128 MiB / no swap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Build release server and test image
+        run: |
+          cargo build --release --locked
+          docker build -f ci/Dockerfile.memory -t kiqme-memory-capacity:ci .
+      - name: Enqueue, SIGKILL, restart, drain and verify acknowledgement ledger
+        env:
+          FULL_CAPACITY: ${{ inputs.full_capacity || false }}
+        run: |
+          set -euo pipefail
+          sizes=(268435456)
+          if [[ "$FULL_CAPACITY" == "true" ]]; then
+            sizes=(67108864 1073741824 10737418240)
+          fi
+          mkdir -p target
+          python3 ci/memory_capacity.py --image kiqme-memory-capacity:ci \
+            --sizes "${sizes[@]}" --output-dir target/capacity-ci | tee target/capacity-ci.log
+      - name: Retain capacity evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: queue-capacity-evidence
+          path: |
+            target/capacity-ci/report.json
+            target/capacity-ci/**/*.log
+            target/capacity-ci.log
           if-no-files-found: ignore
           retention-days: 7

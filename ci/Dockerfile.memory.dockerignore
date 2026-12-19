@@ -1,0 +1,6 @@
+**
+!target
+!target/release
+!target/release/kiqme
+!ci
+!ci/Dockerfile.memory
