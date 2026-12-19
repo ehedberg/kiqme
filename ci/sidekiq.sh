@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Requires a built kiqme and a bundled Sidekiq checkout at ../sidekiq.
+# KIQME_CI_BINARY can select a saved release binary for branch comparisons.
 # Owns a disposable server and never connects to a user's Redis instance.
 set -euo pipefail
 
@@ -28,7 +29,7 @@ case "${KIQME_CI_STORAGE:-memory}" in
     ;;
   *) echo "Invalid KIQME_CI_STORAGE" >&2; exit 1 ;;
 esac
-./target/debug/kiqme "${server_args[@]}" > "$logs/kiqme.log" 2>&1 &
+"${KIQME_CI_BINARY:-./target/debug/kiqme}" "${server_args[@]}" > "$logs/kiqme.log" 2>&1 &
 server_pid=$!
 cleanup() {
   kill "$server_pid" 2>/dev/null || true

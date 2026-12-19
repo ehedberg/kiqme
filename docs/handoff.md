@@ -642,3 +642,59 @@ million-request benchmark on fresh ext4 databases: persistent LPUSH
 797,448 → 798,085 req/s. The list performance improvements are preserved.
 [Individual results and methodology](list-journal-benchmark.md#mutation-boundary-refactor-follow-up)
 include the baseline source commit and ignored raw-log paths.
+
+**Direct redb-backed lists prototype · December 19, 2026.** Work is isolated on
+`codex/direct-redb-lists`, based on `56e853983a0137b0616aebedc99568dbd908afe8`.
+Persistent list payloads now live only in the shared `kiqme_list_elements` table;
+the cached keyspace retains length, byte count, endpoints, type and expiry.
+Memory mode keeps VecDeque. The old list payload journal/promotion path has been
+removed. Non-list values retain their working sets and before-image diffs.
+
+Commands lazily share one redb write transaction per writer group. Direct list
+reads see earlier writes; metadata and other value diffs join the same Immediate
+commit before acknowledgements. List storage/access failures are latched outside
+Redis command errors and fail the group/store closed. BRPOP waits remain outside
+the transaction/gate. Replacement, deletion, expiry and FLUSHDB remove element
+ranges in the active transaction. Metadata rollback uses small before-images;
+redb aborts payload changes.
+
+This is schema 2, with no migration/downgrade. Schema-1 files are rejected without
+migration; use fresh files when changing branches. Startup loads metadata and
+checks endpoints rather than rebuilding lists, but still runs redb's full page
+integrity check. Interior count/byte-total auditing is not implemented. Only
+list payloads can exceed the resident working set; all non-list contents and key
+metadata still load into RAM. The unchanged redb cache and reply/request buffers
+also use memory. No beyond-RAM or cold-cache experiment has been performed.
+
+LINDEX/LRANGE traverse from the nearer endpoint because stable positions can have
+holes after LREM. Middle pages therefore cost O(distance + returned elements)
+and hold the persistent execution gate, potentially delaying unrelated queues.
+LREM scans records and retains matching record keys before deleting them. Large
+list deletion/expiry still takes work proportional to the removed records.
+
+Validation: fmt, Clippy and 98 regular Rust tests pass, including new sparse-list,
+integer-boundary, binary, mixed-transaction, RESP2/3 and storage-access-failure
+coverage. The regular RESP suite includes real TCP framing; the separate actual
+CLI SIGKILL/restart test also passes. Both Ruby smokes and the full sibling suite
+pass against the baseline persistent server and the final prototype in both
+storage modes: each suite has 782 runs, 5656 assertions, zero failures/errors and
+two skips. The sibling checkout remains unchanged, including its existing t.out.
+
+The [matched benchmark report](direct-lists-benchmark.md) and
+[per-trial summaries](direct-lists-results.json) compare release binaries at
+1,000 / 100,000 / 1,000,000 jobs with 512-byte payloads and three alternating trials.
+The harness is `ci/benchmark_lists.py`; it measures process RSS, warm restart,
+single-command push/pop latency, pipeline-64 throughput and head/middle/tail
+pagination. A separate three-trial memory-mode comparison checks the deque path.
+Baseline/prototype binaries and full samples remain under ignored
+`target/direct-lists/`. The report documents cache/durability settings and the
+observed memory-versus-pagination tradeoff. No hosted CI or publication was run.
+
+At one million jobs, median loaded RSS is 1163 → 598 MiB (48.6% lower), warm
+restart 4670 → 2263 ms, and a middle 50-job page 0.305 → 113.244 ms. Pipeline-64
+LPUSH/RPOP throughput is 3.6% / 11.3% lower in that sample. After the mixed
+workload, RSS is 1171 → 906 MiB as the redb cache grows, so the saving depends on
+cache residency. A five-trial memory-mode follow-up reversed the initial sample's
+pop-throughput reduction; those timings do not establish a stable deque-path
+regression or improvement. Improving deep pagination/rank access is the most
+obvious next design experiment before considering this for main.

@@ -9,7 +9,11 @@ Without `--data`, data lives in memory and is lost on restart. Use
 durable before successful replies. Buffered pipelines and concurrent clients
 share group commits; EXEC and scheduler operations remain atomic, and BRPOP
 preserves connection ordering. Expiration deadlines survive restarts and include downtime.
-List pushes/pops journal changed elements without scanning the surviving queue.
+On this prototype branch, persistent lists live directly in redb; memory mode
+retains `VecDeque`. Schema 2 rejects schema-1 files without migration. Use a fresh
+file when comparing branches. List pushes/pops change individual records; only
+list metadata stays in the in-memory keyspace. Deep list pagination walks records.
+See [the prototype and matched benchmarks](docs/direct-lists-benchmark.md).
 See [storage design, format and limits](docs/storage.md). There is no authentication.
 
 ## Supported command subset
@@ -74,7 +78,8 @@ compatibility marker. It does not claim full Redis 7 compatibility. Uptime,
 connection counts and live keyspace counts are measured. Memory fields count
 logical dataset bytes (keys, values, hash fields and 8-byte scores), excluding
 allocator/container overhead, scripts, connection buffers and transaction
-queues. The memory peak is sampled on INFO calls, not every write.
+queues. The memory peak is sampled on INFO calls, not every write. Persistent list bytes
+are logical dataset bytes on disk, not a measurement of resident payload memory.
 There is no eviction. INFO reports whether redb persistence is enabled and
 whether durability is immediate or absent. INFO
 currently visits all stored entries even when selecting a narrow section.
@@ -90,6 +95,11 @@ All scans use stable hash order and keep no per-client cursor state.
 Pages and cursor values differ from Redis's internal table layout. Members
 present throughout a full scan are visited despite other additions/removals;
 scans are not snapshots. Set membership changes now cost O(log n).
+
+In persistent mode, only list metadata must stay in RAM; other value types still
+load their full contents. redb's cache, command buffers and replies also use RAM.
+List indexing/ranges walk from the nearer endpoint; middle pages cost linear
+work in their distance from that endpoint.
 
 Each database has its own lock. In memory mode, a shared execution gate allows
 ordinary commands to run concurrently and gives EXEC exclusive access across

@@ -1,18 +1,12 @@
-//! The only mutable database view used by command handlers. Every write records
-//! its before-image here; persistence has no command-name or key-position table.
+//! The mutable database view used by command handlers. Cached writes capture
+//! before-images; persistent list payloads change in the group redb transaction.
 use super::*;
 use std::{collections::hash_map, ops::Deref};
 
 pub(super) struct Keyspace<'a, 's> {
     raw: &'a mut HashMap<Data, Entry>,
-    commands: &'a Commands<'s>,
+    pub(super) commands: &'a Commands<'s>,
     db: usize,
-}
-#[derive(Clone, Copy)]
-pub(super) enum Mutation {
-    Full,
-    List,
-    Metadata,
 }
 impl<'a, 's> Keyspace<'a, 's> {
     pub(super) fn new(
@@ -22,29 +16,41 @@ impl<'a, 's> Keyspace<'a, 's> {
     ) -> Self {
         Self { raw, commands, db }
     }
-    fn record(&mut self, key: &[u8], mutation: Mutation) {
-        self.commands.record(self.db, key, self.raw, mutation);
+    fn record(&mut self, key: &[u8]) {
+        self.commands.record(self.db, key, self.raw);
     }
     pub(super) fn get_mut(&mut self, key: &[u8]) -> Option<&mut Entry> {
-        self.record(key, Mutation::Full);
+        self.record(key);
         self.raw.get_mut(key)
     }
     pub(super) fn set_expiry(&mut self, key: &[u8], expires: Option<SystemTime>) {
-        self.record(key, Mutation::Metadata);
+        self.record(key);
         if let Some(entry) = self.raw.get_mut(key) {
             entry.expires = expires;
         }
     }
     pub(super) fn insert(&mut self, key: Data, value: Entry) {
-        self.record(&key, Mutation::Full);
+        self.record(&key);
+        if matches!(
+            self.raw.get(key.as_slice()).map(|e| &e.value),
+            Some(Value::DiskList(_))
+        ) {
+            self.commands.delete_list(self.db, &key);
+        }
         self.raw.insert(key, value);
     }
     pub(super) fn remove(&mut self, key: &[u8]) -> Option<Entry> {
-        self.record(key, Mutation::Full);
+        self.record(key);
+        if matches!(
+            self.raw.get(key).map(|e| &e.value),
+            Some(Value::DiskList(_))
+        ) {
+            self.commands.delete_list(self.db, key);
+        }
         self.raw.remove(key)
     }
     pub(super) fn entry(&mut self, key: Data) -> hash_map::Entry<'_, Data, Entry> {
-        self.record(&key, Mutation::Full);
+        self.record(&key);
         self.raw.entry(key)
     }
     pub(super) fn clear(&mut self) {
@@ -72,18 +78,49 @@ impl<'a, 's> Keyspace<'a, 's> {
             self.remove(&key);
         }
     }
-    pub(super) fn list(&mut self, key: &[u8], operation: crate::list::Write<'_>) -> Reply<'static> {
-        self.record(key, Mutation::List);
-        // The record journal survives the last pop and reattaches on recreation.
-        let delta = if self.commands.store.is_persistent() {
-            match self.commands.journal.borrow().get(&(self.db, key.to_vec())) {
-                Some(Before::List { delta, .. }) => Some(delta.clone()),
-                _ => None,
-            }
-        } else {
-            None
+    pub(super) fn disk_list(
+        &mut self,
+        key: &[u8],
+        operation: crate::command::Access<crate::list::Read<'_>, crate::list::Write<'_>>,
+    ) -> Reply<'static> {
+        use crate::command::Access;
+        let mut list = match self.raw.get(key).map(|e| &e.value) {
+            Some(Value::DiskList(list)) => list.clone(),
+            Some(_) => return WRONG,
+            None => Default::default(),
         };
-        let mut empty = Entry::new(Value::List(crate::list::List(Default::default(), delta)));
+        let original = list.clone();
+        let writes = matches!(operation, Access::Write(_));
+        if writes {
+            self.record(key);
+        }
+        let result = self
+            .commands
+            .with_disk(|tx| list.execute(tx, self.db, key, operation));
+        let Some(reply) = self.commands.storage_result(result) else {
+            return Error("ERR persistent storage failed");
+        };
+        if writes && !reply.is_error() {
+            if list != original {
+                self.commands.disk_dirty.set(true);
+            }
+            if list.len == 0 {
+                self.raw.remove(key);
+            } else {
+                let entry = self
+                    .raw
+                    .entry(key.to_vec())
+                    .or_insert_with(|| Entry::new(Value::DiskList(Default::default())));
+                entry.value = Value::DiskList(list);
+            }
+        }
+        reply
+    }
+    pub(super) fn list(&mut self, key: &[u8], operation: crate::list::Write<'_>) -> Reply<'static> {
+        if self.commands.store.is_persistent() {
+            return self.disk_list(key, crate::command::Access::Write(operation));
+        }
+        let mut empty = Entry::new(Value::List(Default::default()));
         let mut missing = false;
         let entry = match self.raw.get_mut(key) {
             Some(entry) => entry,
@@ -152,7 +189,7 @@ mod tests {
                 values: &[b"new"],
             },
         );
-        // A generic mutable entry promotes the prior incremental list journal.
+        // Generic replacement must remove any direct list elements at commit.
         keys.get_mut(b"q").unwrap().value = Value::Hash(crate::hash::Hash(BTreeMap::from([(
             b"field".to_vec(),
             b"value".to_vec(),

@@ -6,12 +6,63 @@ already exist. One kiqme process owns the database's exclusive writer lock;
 opening the same file for a second writer fails. Invalid files, unsupported
 schema versions and malformed records fail startup rather than resetting data.
 
+## Direct-list prototype (schema 2)
+
+This branch replaces resident persistent list payloads with direct redb access.
+Memory mode keeps the deque implementation. Other persistent types retain their
+resident working sets and before-image/diff handling. Schema-1 files are rejected;
+there is no migration or downgrade path. Use disposable files for comparisons.
+The historical schema-1 layout and journal below describe the baseline, not the
+list path on this branch. See [measurements](direct-lists-benchmark.md).
+
+`kiqme_records` still holds non-list values and key metadata. Persistent list
+metadata uses value-type tag 6, followed by the existing expiry encoding, then
+length (u64), payload-byte count (u64), left position (i128) and right position
+(i128), all big-endian. `kiqme_list_elements` is a shared byte-key/byte-value table:
+keys are database (u8), Redis-key length (u32 big-endian), Redis-key bytes, and
+ordered signed i128 position (sign bit flipped); values are opaque payloads.
+Empty lists have neither metadata nor elements. The stored count and endpoints
+support holes after LREM; no per-element rank index is maintained.
+
+Each command group lazily opens one redb write transaction. List commands read
+and mutate its element table directly, seeing earlier uncommitted list writes.
+At group completion, metadata and other value-type diffs are applied to this
+same transaction. Immediate commit precedes all replies and release of the
+execution gate. Unchanged reads abort their storage transaction without a durable
+commit. Cached list metadata has a small before-image; abort restores that
+metadata while redb aborts element writes. Storage errors are latched separately
+from Redis command errors, abort the group, suppress replies and fail the store
+closed until reopen. Ordinary Redis runtime errors still permit other successful
+EXEC commands to commit.
+
+Deletion, replacement, expiry and FLUSHDB remove element ranges in the active
+transaction. Drain/recreate can reuse positions safely. BRPOP still checks in
+argument order through the writer and waits for notifications with no transaction
+or lock held. LPUSH/RPUSH check position exhaustion before any inserts.
+
+LLEN uses metadata. LINDEX/LRANGE walk from the nearer endpoint and copy only
+returned payloads; deep pages remain O(distance + returned elements), unlike the
+resident deque. LREM scans in the requested direction, collecting only matching
+record keys before deletion; an unbounded removal may allocate O(matches) keys.
+Deleting/expiring a large list still costs work proportional to its records and
+holds the writer while doing so. Deep pagination also holds the shared persistent
+execution gate, delaying producers/consumers on unrelated queues.
+
+Startup loads list metadata and checks endpoint existence, not all list payloads.
+redb's existing full integrity check remains enabled, so startup still performs
+work proportional to stored pages. It does not audit every list's logical count
+or payload-byte total against interior elements. Invariant failures detected
+during access fail closed; an offline full logical audit is future work. redb's
+default cache is unchanged (1 GiB budget), so this removes duplicated resident
+payloads, not all storage-related RAM use. This prototype has not been validated
+with a dataset larger than machine RAM or under cold-cache conditions.
+
 ## Commit boundary and recovery
 
 redb is the durable source of truth. Startup checks file integrity and loads
-the dataset into an in-memory working set. A bounded writer groups persistent
-requests under the store's exclusive execution gate. Before-images of affected keys or list records
-stage the mutations; changed records commit with `Durability::Immediate`
+non-list values plus list metadata into an in-memory working set. A bounded writer groups persistent
+requests under the store's exclusive execution gate. Before-images of affected cached entries stage non-list and list-metadata
+mutations; list elements change directly in the active redb transaction; changed records commit with `Durability::Immediate`
 before the gate is released or any command reply is sent. A group shares one
 disk transaction. All queued commands in EXEC remain indivisible, including SELECT across databases. Runtime
 command errors retain Redis's semantics: successful operations in the EXEC
@@ -46,9 +97,9 @@ affected-key-position or read/write table in persistence. Native scheduler and
 BRPOP operations inherit journaling from the mutations they actually perform.
 
 Ordinary mutable entry access captures the original full value, including
-promotion of any earlier incremental list edits. The expiry setter exposes only
-the deadline field, preserving metadata-only list changes. Typed list writes
-use the per-record journal and handle creation, last-element removal and
+only the small metadata value for direct lists. The expiry setter exposes only
+the deadline field, preserving metadata-only list changes. Typed persistent list writes
+use the active redb transaction and handle creation, last-element removal and
 recreation within that boundary. The view exposes immutable map access but no
 `DerefMut`; command-family executors receive typed values, not the raw database.
 Loading, rollback and commit-time journal cleanup remain explicit internal paths.
@@ -85,8 +136,8 @@ backpressure bounds, not a total process memory limit: decoded connection
 buffers, envelopes awaiting admission, queued transactions on idle clients,
 replies, working-set snapshots and redb caches consume additional memory.
 
-Whole-value before-images are captured once per touched key across the group;
-list edits instead journal their touched element records. Commands execute sequentially and replies are encoded in order, then the group's final
+Before-images are captured once per touched cached key across the group;
+list edits change element records directly in the redb transaction. Commands execute sequentially and replies are encoded in order, then the group's final
 record changes commit with `Durability::Immediate`. Only after commit succeeds
 are any replies released, including reads that observed those writes. This can
 coalesce repeated updates to the same record. A storage failure rolls back the
@@ -106,7 +157,7 @@ close the database and release its file lock. In-memory mode retains direct
 synchronous dispatch. Background expiry sweeps serialize through the execution
 gate and commit independently.
 
-## Version 1 record layout
+## Historical baseline: version 1 record layout
 
 `kiqme_schema` contains key 0, value 1. `kiqme_records` is a byte-key/byte-value
 table. Its keys contain: database number (u8), Redis key length (u32 big-endian),
@@ -125,22 +176,24 @@ Metadata expiry is encoded as a presence byte followed, when present, by a
 u128 big-endian count of nanoseconds since the Unix epoch. List positions
 encode their i128 bits with the sign bit flipped so byte ordering matches
 numeric ordering. Pushes assign a position outside the current endpoints;
-pops/removals preserve surviving positions. Collection changes write only the
+pops/removals preserve surviving positions. Baseline collection changes write only the
 changed entry records, not a serialized collection blob. Replacing a key's
 type or deleting it removes its old entry records in the same transaction.
 
 ## Current limits
 
-The entire working set must fit in RAM. Persistent commands, including reads,
+Non-list working sets and all key metadata must fit in RAM. Persistent list
+payloads use redb pages/cache; returned payloads still need reply memory. Persistent commands, including reads,
 are serialized through the execution gate. Set/hash/sorted-set mutations still
 clone/diff touched collections, costing O(collection size) even when only one
 disk record changes. Large strings remain single records. Expiry sweeping
-examines the working set, and startup loads it all; neither streams from disk.
+examines cached key metadata. Startup loads non-list contents and list metadata;
+the redb integrity check still examines stored pages.
 There is no replication, backup command, migration tool, encryption or automatic
 compaction. INFO labels engine/durability and reports logical dataset memory,
 not disk size or allocator usage.
 
-### Incremental lists
+### Historical baseline: incremental lists
 
 LPUSH/RPUSH/LPOP/RPOP, including BRPOP checks, record only changed element IDs
 and their original/final values. A group journals each ID once and folds later
@@ -172,7 +225,7 @@ worker recovery after Sidekiq BasicFetch has removed a job from its queue.
 ## Tests
 
 `cargo test --all-targets` includes reopen/TTL/transaction/record-diff tests,
-incremental-list/reference-model tests, mutation-boundary commit/rollback tests,
+direct-list/reference-model tests, mutation-boundary commit/rollback tests,
 read-only snapshot guards, expiry validation/precedence, commit-failure injection,
 paused-commit/grouping tests and Unix subprocess
 SIGKILL tests. The kill tests check acknowledged writes and pipelines, discarded
