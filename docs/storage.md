@@ -58,6 +58,25 @@ payloads, not all storage-related RAM use. The [capacity gate](memory-capacity.m
 memory limit. Cold-host-cache behavior and datasets exceeding host RAM remain
 separate experiments.
 
+## Startup I/O
+
+The page-cache budget is configurable with `--cache-bytes` or
+`Store::open_with_cache`, default 16 MiB. It excludes key/non-list working sets,
+connection/transaction/reply buffers, allocator metadata, and temporary startup I/O.
+Cache sweeps and matched recovery measurements are in [the startup report](startup-benchmark.md).
+
+During the exclusive-writer open only, a StorageBackend decorator groups small
+reads into eight 256 KiB aligned windows (2 MiB of data). redb still traverses
+and checks every requested page and rebuilds allocator state. Native FileBackend
+writes, set_len, sync_data, close and every range-lock method are delegated;
+startup writes/resizes invalidate all windows, including failed/partial writes.
+A failed speculative neighbor read retries the exact requested span, never
+publishing partial data or suppressing requested-range errors. Windows are
+released and disabled immediately after redb open, before loading the working
+keyspace or serving commands. Runtime I/O bypasses those windows. This does not
+change the schema or Immediate durability/reply boundary. Other redb concurrency
+modes would require a coherence audit; the store continues using ExclusiveWriter.
+
 ## Commit boundary and recovery
 
 redb is the durable source of truth. Startup checks file integrity and loads

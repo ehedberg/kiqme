@@ -773,3 +773,42 @@ failures/errors and two skips. The capacity runner's final immutable-image and
 watchdog changes also passed a fresh 8 MiB smoke. Hosted CI has not been run.
 CI now runs a 256 MiB capacity smoke on normal events; manual workflow dispatch
 with `full_capacity=true` runs the entire ladder under the same 128 MiB limit.
+
+## Faster bounded-memory recovery (December 19, 2026)
+
+On `codex/direct-redb-lists`, startup read coalescing reduces the full 10 GiB
+SIGKILL recovery from 559.4 s to 137.3 s (4.07×). The final build recovered and
+drained all 2,621,440 acknowledged 4 KiB jobs against the external payload digest
+ledger under memory.max=128 MiB, memory.swap.max=0, with no OOM events/kills.
+Peak server RSS was 26.04 MiB during recovery/drain. A separate native same-volume
+rerun measured 132.3 s and also verified every job. The final trial uses an
+immutable unclean snapshot copy; its 141 s preparation copy is excluded from
+startup. Full provenance and this distinction are in
+[startup-benchmark.md](startup-benchmark.md) and
+[startup-results.json](startup-results.json).
+
+A matched 1 GiB cache sweep found 8/16/32 MiB all near 57 s, and 64 MiB near
+63 s. Keep the existing configurable 16 MiB default (`--cache-bytes`,
+`Store::open_with_cache`). The improvement instead wraps native FileBackend
+reads during open in eight 256 KiB windows, released before normal execution.
+Full integrity checking and allocator traversal remain enabled. Writes, resizes,
+syncs, close and all locking methods retain native behavior; writes/resizes
+invalidate windows even on failure. This assumes ExclusiveWriter mode. Recovery
+still scans the database and remains proportional to its size.
+
+Six backend tests cover byte equality/read reduction, bounded allocation and EOF
+reuse, invalidation, speculative-read fallback, write/sync failures, native lock
+release and corruption rejection. Validation passed fmt, Clippy, 104 regular Rust
+tests, separate CLI recovery/connection tests and four Python verifier tests.
+Both Ruby smokes/full Sidekiq suites pass in persistent and memory modes (782
+runs, 5656 assertions, zero failures/errors, two skips each). The final allocation
+bound guard also passed all Rust checks and the complete 10 GiB recovery/drain.
+The capacity runner's new cache override passed a separate 32 MiB-cache crash
+smoke. Hosted CI has not been run.
+
+`ci/benchmark_startup.py` supports cache sweeps, repeated byte-identical crash
+snapshots and optional full verified drains. It retains the source/ledger and
+removes completed trial copies. Final raw evidence/source are under ignored
+`target/startup/full10g-final/`; original backend cache comparisons remain under
+`target/startup/cache-screen/` and `baseline-confirm/`. The original capacity
+report remains historical evidence rather than being overwritten.

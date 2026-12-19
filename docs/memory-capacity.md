@@ -1,5 +1,9 @@
 # Queue capacity under a 128 MiB container limit
 
+The original local results below are preserved as a baseline. The later
+[startup optimization report](startup-benchmark.md) repeats 10 GiB recovery with
+the same memory/swap limits and durability path, using bounded startup I/O.
+
 The acceptance test is the original capacity goal: enqueue at least 10 GB of
 acknowledged jobs, SIGKILL the server, start a new container under the same memory
 limit, drain the queue, and verify every acknowledged payload survived.
@@ -104,7 +108,7 @@ cover acknowledgement recovery, unexecuted MULTI discard and mixed transactions.
 
 ## Server memory changes and scope
 
-The persistent store now defaults to a **16 MiB** redb page cache rather than
+The persistent store defaults to a **16 MiB** redb page cache rather than
 1 GiB. `Store::open_with_cache` and CLI `--cache-bytes` allow an explicit budget.
 The persistent writer's admission budget is **4 MiB**, its group target **512 KiB**,
 and a connection envelope targets **256 KiB** or 64 commands. A single larger
@@ -119,6 +123,10 @@ replies, many queues, or large non-list values can exceed this budget. The defau
 wire frame limit remains 64 MiB for compatibility; the test image explicitly
 sets 1 MiB. Reducing frame, argument and connection limits is part of the tested
 profile. Persistent list payloads remain on disk; memory mode retains VecDeque.
+
+The current startup path also uses eight temporary 256 KiB read windows (2 MiB),
+discarded after redb open. These are additional to the configured page-cache
+budget; full integrity checking remains enabled.
 
 The earlier prototype/Redis benchmark reports used a saved binary with the old
 1 GiB cache and larger writer budgets. Those measurements remain historical
