@@ -1,0 +1,5061 @@
+{
+  "passed": true,
+  "images": {
+    "kiqme": "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+    "redis": "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+    "benchmark": "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d"
+  },
+  "machine": "Linux-6.12.122+deb13-amd64-x86_64-with-glibc2.41",
+  "config": {
+    "output_dir": "target/sidekiq-redis-matched-v2",
+    "kiqme_image": "kiqme-startup:final-v2",
+    "redis_image": "redis:8",
+    "benchmark_image": "redis/sidekiq-benchmark",
+    "trials": 3,
+    "jobs": 50000,
+    "workers": "10,50,100,200"
+  },
+  "memory_bytes": 134217728,
+  "swap_bytes": 0,
+  "cpus": 2,
+  "runs": [
+    {
+      "trial": 0,
+      "variant": "kiqme-memory",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-kiqme-memory",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/0-kiqme-memory,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "/usr/local/bin/kiqme",
+        "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+        "--bind",
+        "0.0.0.0:6380",
+        "--max-connections",
+        "512",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nserver_name:kiqme\r\nkiqme_version:0.1.0\r\nredis_version:7.0.0\r\nkiqme_redis_version_purpose:sidekiq_minimum_version_check\r\nredis_mode:standalone\r\nprocess_id:1\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\n",
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-kiqme-memory-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32803/0",
+        "--tag",
+        "kiqme-memory",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 12.363519508995523,
+      "benchmark": {
+        "tag": "kiqme-memory",
+        "timestamp": "2026-12-19T18:02:36.215110335+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32803/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 0.956,
+            "jobs_per_sec": 52308.2,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 550399,
+              "p75": 748543,
+              "p90": 876543,
+              "p95": 912383,
+              "p99": 948223,
+              "p99_9": 956415,
+              "p99_99": 957439,
+              "max": 958463,
+              "mean": 554456.8243200002,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 0.791,
+            "jobs_per_sec": 63197.4,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 513535,
+              "p75": 658431,
+              "p90": 742399,
+              "p95": 766463,
+              "p99": 786431,
+              "p99_9": 793087,
+              "p99_99": 793599,
+              "max": 793599,
+              "mean": 513139.74784000014,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 0.722,
+            "jobs_per_sec": 69222.8,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 477951,
+              "p75": 589311,
+              "p90": 674303,
+              "p95": 699391,
+              "p99": 718335,
+              "p99_9": 723967,
+              "p99_99": 724991,
+              "max": 724991,
+              "mean": 478357.1020799997,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 0.78,
+            "jobs_per_sec": 64103.1,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 506623,
+              "p75": 631295,
+              "p90": 724991,
+              "p95": 753663,
+              "p99": 776191,
+              "p99_9": 781823,
+              "p99_99": 781823,
+              "max": 781823,
+              "mean": 509348.4608000009,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 0B\",\"CPUPerc\":\"0.03%\",\"Container\":\"kiqme-skb-0c8d555ac76e-0-kiqme-memory\",\"ID\":\"e550044b7f10\",\"MemPerc\":\"20.66%\",\"MemUsage\":\"26.45MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-0-kiqme-memory\",\"NetIO\":\"72.4MB / 63MB\",\"PIDs\":\"4\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 435373,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:02:23.879810424Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 0,
+      "variant": "redis-memory",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-redis-memory",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/0-redis-memory,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "no",
+        "--appendfsync",
+        "everysec",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2696 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:5be0c678161607494442e77c99d738bd26407121\r\ntcp_port:6380\r\nserver_time_usec:1797703358731963\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541246\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "appendfsync": "everysec",
+        "auto-aof-rewrite-percentage": "0",
+        "save": "",
+        "appendonly": "no"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-redis-memory-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32804/0",
+        "--tag",
+        "redis-memory",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 13.935759833002521,
+      "benchmark": {
+        "tag": "redis-memory",
+        "timestamp": "2026-12-19T18:02:52.599436466+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32804/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 1.197,
+            "jobs_per_sec": 41773.2,
+            "timed_out": false,
+            "throughput_per_sec": [
+              41615
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1033727
+              ],
+              "p99": [
+                1024511
+              ],
+              "p50": [
+                631295
+              ],
+              "p90": [
+                960511
+              ],
+              "p999": [
+                1033215
+              ]
+            },
+            "latency_us": {
+              "p50": 715263,
+              "p75": 961535,
+              "p90": 1101823,
+              "p95": 1150975,
+              "p99": 1188863,
+              "p99_9": 1200127,
+              "p99_99": 1201151,
+              "max": 1201151,
+              "mean": 717309.0073599996,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 1.134,
+            "jobs_per_sec": 44072.8,
+            "timed_out": false,
+            "throughput_per_sec": [
+              44012
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                965631
+              ],
+              "p99": [
+                1028095
+              ],
+              "p999": [
+                1036287
+              ],
+              "max": [
+                1037311
+              ],
+              "p50": [
+                680959
+              ]
+            },
+            "latency_us": {
+              "p50": 728063,
+              "p75": 931839,
+              "p90": 1051647,
+              "p95": 1093631,
+              "p99": 1127423,
+              "p99_9": 1137663,
+              "p99_99": 1138687,
+              "max": 1138687,
+              "mean": 730297.4617599993,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 1.135,
+            "jobs_per_sec": 44064.7,
+            "timed_out": false,
+            "throughput_per_sec": [
+              43703
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1026559
+              ],
+              "p90": [
+                940031
+              ],
+              "p99": [
+                1014271
+              ],
+              "p999": [
+                1025535
+              ],
+              "p50": [
+                669183
+              ]
+            },
+            "latency_us": {
+              "p50": 715263,
+              "p75": 908287,
+              "p90": 1052671,
+              "p95": 1095679,
+              "p99": 1127423,
+              "p99_9": 1136639,
+              "p99_99": 1136639,
+              "max": 1137663,
+              "mean": 715644.8819200003,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.107,
+            "jobs_per_sec": 45179.3,
+            "timed_out": false,
+            "throughput_per_sec": [
+              44695
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                645631
+              ],
+              "max": [
+                1018879
+              ],
+              "p99": [
+                1010175
+              ],
+              "p999": [
+                1017855
+              ],
+              "p90": [
+                939519
+              ]
+            },
+            "latency_us": {
+              "p50": 687615,
+              "p75": 891903,
+              "p90": 1023999,
+              "p95": 1068031,
+              "p99": 1100799,
+              "p99_9": 1107967,
+              "p99_99": 1108991,
+              "max": 1108991,
+              "mean": 682490.07616,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 0B\",\"CPUPerc\":\"0.32%\",\"Container\":\"kiqme-skb-0c8d555ac76e-0-redis-memory\",\"ID\":\"e20803f48fc5\",\"MemPerc\":\"13.65%\",\"MemUsage\":\"17.47MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-0-redis-memory\",\"NetIO\":\"72.3MB / 62.8MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 435728,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:02:38.652706141Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 0,
+      "variant": "kiqme-redb",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-kiqme-redb",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/0-kiqme-redb,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "/usr/local/bin/kiqme",
+        "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+        "--bind",
+        "0.0.0.0:6380",
+        "--max-connections",
+        "512",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096",
+        "--data",
+        "/data/store.redb"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nserver_name:kiqme\r\nkiqme_version:0.1.0\r\nredis_version:7.0.0\r\nkiqme_redis_version_purpose:sidekiq_minimum_version_check\r\nredis_mode:standalone\r\nprocess_id:1\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\n",
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-kiqme-redb-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32805/0",
+        "--tag",
+        "kiqme-redb",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 44.42453734800074,
+      "benchmark": {
+        "tag": "kiqme-redb",
+        "timestamp": "2026-12-19T18:03:39.349477323+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32805/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 14.901,
+            "jobs_per_sec": 3355.5,
+            "timed_out": false,
+            "throughput_per_sec": [
+              3391,
+              3435,
+              3265,
+              3275,
+              3361,
+              3417,
+              3400,
+              3404,
+              3400,
+              3280,
+              3166,
+              3523,
+              3440,
+              3280
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                5099519,
+                5840895,
+                6557695,
+                7254015,
+                8003583,
+                8699903,
+                9388031,
+                10133503,
+                10788863,
+                11542527,
+                12279807,
+                12926975,
+                13656063,
+                14352383
+              ],
+              "p50": [
+                4780031,
+                5455871,
+                6164479,
+                6926335,
+                7630847,
+                8331263,
+                9043967,
+                9723903,
+                10469375,
+                11157503,
+                11919359,
+                12582911,
+                13303807,
+                13950975
+              ],
+              "p90": [
+                5038079,
+                5742591,
+                6479871,
+                7192575,
+                7905279,
+                8626175,
+                9297919,
+                10035199,
+                10731519,
+                11444223,
+                12189695,
+                12869631,
+                13557759,
+                14262271
+              ],
+              "max": [
+                5099519,
+                5840895,
+                6557695,
+                7254015,
+                8003583,
+                8699903,
+                9388031,
+                10133503,
+                10788863,
+                11542527,
+                12279807,
+                12926975,
+                13656063,
+                14360575
+              ],
+              "p99": [
+                5091327,
+                5832703,
+                6545407,
+                7245823,
+                7995391,
+                8691711,
+                9379839,
+                10125311,
+                10780671,
+                11526143,
+                12271615,
+                12918783,
+                13647871,
+                14344191
+              ]
+            },
+            "latency_us": {
+              "p50": 9691135,
+              "p75": 12386303,
+              "p90": 13877247,
+              "p95": 14426111,
+              "p99": 14852095,
+              "p99_9": 14966783,
+              "p99_99": 14974975,
+              "max": 14983167,
+              "mean": 9693923.819520015,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 3.541,
+            "jobs_per_sec": 14118.5,
+            "timed_out": false,
+            "throughput_per_sec": [
+              13688,
+              14050,
+              13751
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                3946495,
+                3993599,
+                3856383
+              ],
+              "max": [
+                4030463,
+                4067327,
+                3948543
+              ],
+              "p99": [
+                4022271,
+                4061183,
+                3940351
+              ],
+              "p999": [
+                4028415,
+                4065279,
+                3948543
+              ],
+              "p90": [
+                3999743,
+                4038655,
+                3905535
+              ]
+            },
+            "latency_us": {
+              "p50": 3911679,
+              "p75": 3975167,
+              "p90": 4012031,
+              "p95": 4028415,
+              "p99": 4052991,
+              "p99_9": 4063231,
+              "p99_99": 4067327,
+              "max": 4067327,
+              "mean": 3886756.0448,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 2.053,
+            "jobs_per_sec": 24354.5,
+            "timed_out": false,
+            "throughput_per_sec": [
+              23669,
+              24917
+            ],
+            "errors_per_sec": [
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p99": [
+                3190783,
+                2662399
+              ],
+              "p999": [
+                3201023,
+                2672639
+              ],
+              "p50": [
+                2893823,
+                2394111
+              ],
+              "max": [
+                3201023,
+                2672639
+              ],
+              "p90": [
+                3131391,
+                2607103
+              ]
+            },
+            "latency_us": {
+              "p50": 2627583,
+              "p75": 2881535,
+              "p90": 3057663,
+              "p95": 3127295,
+              "p99": 3182591,
+              "p99_9": 3198975,
+              "p99_99": 3201023,
+              "max": 3201023,
+              "mean": 2624314.9004799984,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.288,
+            "jobs_per_sec": 38831.7,
+            "timed_out": false,
+            "throughput_per_sec": [
+              38256
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                3117055
+              ],
+              "p50": [
+                2400255
+              ],
+              "p99": [
+                3108863
+              ],
+              "p90": [
+                2979839
+              ],
+              "p999": [
+                3115007
+              ]
+            },
+            "latency_us": {
+              "p50": 2213887,
+              "p75": 2637823,
+              "p90": 2902015,
+              "p95": 3024895,
+              "p99": 3106815,
+              "p99_9": 3115007,
+              "p99_99": 3117055,
+              "max": 3117055,
+              "mean": 2219755.3049600003,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"24.6kB / 2.68GB\",\"CPUPerc\":\"0.02%\",\"Container\":\"kiqme-skb-0c8d555ac76e-0-kiqme-redb\",\"ID\":\"79516ef80394\",\"MemPerc\":\"16.21%\",\"MemUsage\":\"20.75MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-0-kiqme-redb\",\"NetIO\":\"72.4MB / 63.1MB\",\"PIDs\":\"5\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 436077,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:02:55.018746496Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 0,
+      "variant": "redis-always",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-redis-always",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/0-redis-always,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2693 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:a6b310cae2dd09eeeaaa873564dd9d1f7a341922\r\ntcp_port:6380\r\nserver_time_usec:1797703421926674\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541309\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "save": "",
+        "appendfsync": "always",
+        "auto-aof-rewrite-percentage": "0",
+        "appendonly": "yes"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-redis-always-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32806/0",
+        "--tag",
+        "redis-always",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 39.942430095004966,
+      "benchmark": {
+        "tag": "redis-always",
+        "timestamp": "2026-12-19T18:04:21.804192802+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32806/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 17.697,
+            "jobs_per_sec": 2825.4,
+            "timed_out": false,
+            "throughput_per_sec": [
+              2952,
+              2817,
+              2880,
+              2881,
+              2745,
+              2672,
+              2776,
+              2853,
+              2908,
+              2861,
+              2862,
+              2851,
+              2880,
+              2840,
+              2900,
+              2871,
+              2680
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                2275327,
+                3135487,
+                4044799,
+                4947967,
+                5861375,
+                6758399,
+                7667711,
+                8552447,
+                9461759,
+                10362879,
+                11263999,
+                12132351,
+                13033471,
+                13901823,
+                14802943,
+                15704063,
+                16637951
+              ],
+              "p999": [
+                2719743,
+                3604479,
+                4509695,
+                5410815,
+                6291455,
+                7229439,
+                8114175,
+                9019391,
+                9904127,
+                10797055,
+                11673599,
+                12582911,
+                13492223,
+                14376959,
+                15269887,
+                16179199,
+                17088511
+              ],
+              "max": [
+                2719743,
+                3604479,
+                4509695,
+                5410815,
+                6291455,
+                7229439,
+                8114175,
+                9019391,
+                9904127,
+                10797055,
+                11673599,
+                12582911,
+                13492223,
+                14376959,
+                15269887,
+                16179199,
+                17088511
+              ],
+              "p99": [
+                2711551,
+                3596287,
+                4501503,
+                5402623,
+                6283263,
+                7221247,
+                8105983,
+                9011199,
+                9895935,
+                10788863,
+                11665407,
+                12566527,
+                13484031,
+                14368767,
+                15261695,
+                16171007,
+                17072127
+              ],
+              "p90": [
+                2623487,
+                3506175,
+                4415487,
+                5304319,
+                6209535,
+                7135231,
+                8019967,
+                8921087,
+                9805823,
+                10706943,
+                11616255,
+                12492799,
+                13393919,
+                14278655,
+                15171583,
+                16064511,
+                17006591
+              ]
+            },
+            "latency_us": {
+              "p50": 9764863,
+              "p75": 13647871,
+              "p90": 15990783,
+              "p95": 16842751,
+              "p99": 17530879,
+              "p99_9": 17711103,
+              "p99_99": 17727487,
+              "max": 17727487,
+              "mean": 9712739.420160003,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 3.185,
+            "jobs_per_sec": 15700.5,
+            "timed_out": false,
+            "throughput_per_sec": [
+              14798,
+              16195,
+              16074
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p99": [
+                2144255,
+                2635775,
+                3112959
+              ],
+              "max": [
+                2148351,
+                2643967,
+                3121151
+              ],
+              "p90": [
+                2113535,
+                2562047,
+                3059711
+              ],
+              "p999": [
+                2148351,
+                2643967,
+                3121151
+              ],
+              "p50": [
+                1979391,
+                2359295,
+                2889727
+              ]
+            },
+            "latency_us": {
+              "p50": 2426879,
+              "p75": 2838527,
+              "p90": 3047423,
+              "p95": 3125247,
+              "p99": 3188735,
+              "p99_9": 3215359,
+              "p99_99": 3217407,
+              "max": 3219455,
+              "mean": 2463371.5302399993,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 2.118,
+            "jobs_per_sec": 23611.9,
+            "timed_out": false,
+            "throughput_per_sec": [
+              21988,
+              25087
+            ],
+            "errors_per_sec": [
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                2025471,
+                2152447
+              ],
+              "p99": [
+                2022399,
+                2146303
+              ],
+              "p90": [
+                2001919,
+                2127871
+              ],
+              "p50": [
+                1915903,
+                2087935
+              ],
+              "max": [
+                2029567,
+                2152447
+              ]
+            },
+            "latency_us": {
+              "p50": 2026495,
+              "p75": 2099199,
+              "p90": 2125823,
+              "p95": 2136063,
+              "p99": 2146303,
+              "p99_9": 2150399,
+              "p99_99": 2152447,
+              "max": 2152447,
+              "mean": 2012950.3334399997,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.56,
+            "jobs_per_sec": 32049.7,
+            "timed_out": false,
+            "throughput_per_sec": [
+              31698
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p99": [
+                1718271
+              ],
+              "max": [
+                1726463
+              ],
+              "p50": [
+                1642495
+              ],
+              "p999": [
+                1726463
+              ],
+              "p90": [
+                1691647
+              ]
+            },
+            "latency_us": {
+              "p50": 1626111,
+              "p75": 1648639,
+              "p90": 1677311,
+              "p95": 1695743,
+              "p99": 1714175,
+              "p99_9": 1725439,
+              "p99_99": 1726463,
+              "max": 1726463,
+              "mean": 1629777.9404799994,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"233kB / 350MB\",\"CPUPerc\":\"0.27%\",\"Container\":\"kiqme-skb-0c8d555ac76e-0-redis-always\",\"ID\":\"90ed32e9f745\",\"MemPerc\":\"18.42%\",\"MemUsage\":\"23.58MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-0-redis-always\",\"NetIO\":\"72.3MB / 62.8MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 436470,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:03:41.836734599Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 0,
+      "variant": "redis-everysec",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-redis-everysec",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/0-redis-everysec,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2695 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:681e8aa2c2ff0946536ac896a4a9c3ce06052bf2\r\ntcp_port:6380\r\nserver_time_usec:1797703464282758\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541352\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "save": "",
+        "appendonly": "yes",
+        "auto-aof-rewrite-percentage": "0",
+        "appendfsync": "everysec"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-0-redis-everysec-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32807/0",
+        "--tag",
+        "redis-everysec",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 14.440494104994286,
+      "benchmark": {
+        "tag": "redis-everysec",
+        "timestamp": "2026-12-19T18:04:38.658879815+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32807/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 1.292,
+            "jobs_per_sec": 38703.2,
+            "timed_out": false,
+            "throughput_per_sec": [
+              38727
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1088511
+              ],
+              "p90": [
+                1013247
+              ],
+              "p50": [
+                729087
+              ],
+              "p999": [
+                1087487
+              ],
+              "p99": [
+                1078271
+              ]
+            },
+            "latency_us": {
+              "p50": 830463,
+              "p75": 1065983,
+              "p90": 1206271,
+              "p95": 1252351,
+              "p99": 1289215,
+              "p99_9": 1297407,
+              "p99_99": 1298431,
+              "max": 1299455,
+              "mean": 829378.2860800009,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 1.182,
+            "jobs_per_sec": 42315.0,
+            "timed_out": false,
+            "throughput_per_sec": [
+              41820
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                1052671
+              ],
+              "p90": [
+                990207
+              ],
+              "p50": [
+                697343
+              ],
+              "p99": [
+                1045503
+              ],
+              "max": [
+                1053695
+              ]
+            },
+            "latency_us": {
+              "p50": 765439,
+              "p75": 986623,
+              "p90": 1108991,
+              "p95": 1147903,
+              "p99": 1177599,
+              "p99_9": 1185791,
+              "p99_99": 1186815,
+              "max": 1186815,
+              "mean": 773780.4748800008,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 1.174,
+            "jobs_per_sec": 42574.6,
+            "timed_out": false,
+            "throughput_per_sec": [
+              41759
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                972799
+              ],
+              "p999": [
+                1043967
+              ],
+              "p99": [
+                1036799
+              ],
+              "max": [
+                1045503
+              ],
+              "p50": [
+                673791
+              ]
+            },
+            "latency_us": {
+              "p50": 744447,
+              "p75": 972287,
+              "p90": 1097727,
+              "p95": 1136639,
+              "p99": 1169407,
+              "p99_9": 1178623,
+              "p99_99": 1178623,
+              "max": 1178623,
+              "mean": 744920.6796800015,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.146,
+            "jobs_per_sec": 43636.4,
+            "timed_out": false,
+            "throughput_per_sec": [
+              43255
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1050623
+              ],
+              "p90": [
+                987647
+              ],
+              "p999": [
+                1049599
+              ],
+              "p99": [
+                1045503
+              ],
+              "p50": [
+                721919
+              ]
+            },
+            "latency_us": {
+              "p50": 778239,
+              "p75": 966143,
+              "p90": 1075199,
+              "p95": 1111039,
+              "p99": 1141759,
+              "p99_9": 1149951,
+              "p99_99": 1151999,
+              "max": 1151999,
+              "mean": 768238.328319998,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"135kB / 170MB\",\"CPUPerc\":\"0.30%\",\"Container\":\"kiqme-skb-0c8d555ac76e-0-redis-everysec\",\"ID\":\"48331596a24e\",\"MemPerc\":\"15.60%\",\"MemUsage\":\"19.96MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-0-redis-everysec\",\"NetIO\":\"72.3MB / 62.8MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 436867,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:04:24.200319229Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 1,
+      "variant": "kiqme-memory",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-kiqme-memory",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/1-kiqme-memory,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "/usr/local/bin/kiqme",
+        "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+        "--bind",
+        "0.0.0.0:6380",
+        "--max-connections",
+        "512",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nserver_name:kiqme\r\nkiqme_version:0.1.0\r\nredis_version:7.0.0\r\nkiqme_redis_version_purpose:sidekiq_minimum_version_check\r\nredis_mode:standalone\r\nprocess_id:1\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\n",
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-kiqme-memory-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32808/0",
+        "--tag",
+        "kiqme-memory",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 12.442839743001969,
+      "benchmark": {
+        "tag": "kiqme-memory",
+        "timestamp": "2026-12-19T18:04:53.520406582+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32808/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 0.966,
+            "jobs_per_sec": 51777.7,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 637439,
+              "p75": 807935,
+              "p90": 904703,
+              "p95": 935935,
+              "p99": 962047,
+              "p99_9": 968191,
+              "p99_99": 969215,
+              "max": 969727,
+              "mean": 614805.1071999999,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 0.814,
+            "jobs_per_sec": 61409.1,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 563199,
+              "p75": 687103,
+              "p90": 772607,
+              "p95": 794623,
+              "p99": 812543,
+              "p99_9": 817663,
+              "p99_99": 818175,
+              "max": 818175,
+              "mean": 559502.46912,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 0.78,
+            "jobs_per_sec": 64090.7,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 506367,
+              "p75": 642559,
+              "p90": 725503,
+              "p95": 750079,
+              "p99": 775679,
+              "p99_9": 780799,
+              "p99_99": 781823,
+              "max": 781823,
+              "mean": 500161.2697600006,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 0.745,
+            "jobs_per_sec": 67087.4,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 513791,
+              "p75": 627199,
+              "p90": 699391,
+              "p95": 721919,
+              "p99": 741887,
+              "p99_9": 747519,
+              "p99_99": 748031,
+              "max": 748031,
+              "mean": 510696.5695999997,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 0B\",\"CPUPerc\":\"0.03%\",\"Container\":\"kiqme-skb-0c8d555ac76e-1-kiqme-memory\",\"ID\":\"a6fb9069b86e\",\"MemPerc\":\"12.73%\",\"MemUsage\":\"16.29MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-1-kiqme-memory\",\"NetIO\":\"72.4MB / 63MB\",\"PIDs\":\"4\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 437212,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:04:41.106402599Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 1,
+      "variant": "redis-everysec",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-redis-everysec",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/1-redis-everysec,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2694 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:ee3c4a14b71f9615af9e2cc42c995d9d9302a8b6\r\ntcp_port:6380\r\nserver_time_usec:1797703495996975\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541383\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "appendfsync": "everysec",
+        "save": "",
+        "auto-aof-rewrite-percentage": "0",
+        "appendonly": "yes"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-redis-everysec-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32809/0",
+        "--tag",
+        "redis-everysec",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 14.641217235999648,
+      "benchmark": {
+        "tag": "redis-everysec",
+        "timestamp": "2026-12-19T18:05:10.572535028+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32809/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 1.258,
+            "jobs_per_sec": 39752.0,
+            "timed_out": false,
+            "throughput_per_sec": [
+              40027
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                997887
+              ],
+              "p999": [
+                1073151
+              ],
+              "max": [
+                1074175
+              ],
+              "p99": [
+                1064959
+              ],
+              "p50": [
+                694783
+              ]
+            },
+            "latency_us": {
+              "p50": 795135,
+              "p75": 1026559,
+              "p90": 1159167,
+              "p95": 1207295,
+              "p99": 1253375,
+              "p99_9": 1262591,
+              "p99_99": 1263615,
+              "max": 1263615,
+              "mean": 794239.4188799997,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 1.357,
+            "jobs_per_sec": 36851.8,
+            "timed_out": false,
+            "throughput_per_sec": [
+              35129
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                703999
+              ],
+              "p99": [
+                1097727
+              ],
+              "max": [
+                1101823
+              ],
+              "p999": [
+                1101823
+              ],
+              "p90": [
+                1031167
+              ]
+            },
+            "latency_us": {
+              "p50": 872959,
+              "p75": 1135615,
+              "p90": 1276927,
+              "p95": 1314815,
+              "p99": 1351679,
+              "p99_9": 1360895,
+              "p99_99": 1361919,
+              "max": 1361919,
+              "mean": 863378.9747199994,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 1.166,
+            "jobs_per_sec": 42885.8,
+            "timed_out": false,
+            "throughput_per_sec": [
+              42215
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                1033215
+              ],
+              "p90": [
+                970751
+              ],
+              "max": [
+                1034751
+              ],
+              "p50": [
+                655871
+              ],
+              "p99": [
+                1028607
+              ]
+            },
+            "latency_us": {
+              "p50": 721919,
+              "p75": 962559,
+              "p90": 1082367,
+              "p95": 1124351,
+              "p99": 1158143,
+              "p99_9": 1168383,
+              "p99_99": 1169407,
+              "max": 1169407,
+              "mean": 726627.0860799998,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.223,
+            "jobs_per_sec": 40890.3,
+            "timed_out": false,
+            "throughput_per_sec": [
+              39429
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p99": [
+                1041407
+              ],
+              "max": [
+                1047039
+              ],
+              "p50": [
+                665087
+              ],
+              "p90": [
+                978431
+              ],
+              "p999": [
+                1046527
+              ]
+            },
+            "latency_us": {
+              "p50": 767999,
+              "p75": 1010175,
+              "p90": 1145855,
+              "p95": 1184767,
+              "p99": 1217535,
+              "p99_9": 1225727,
+              "p99_99": 1225727,
+              "max": 1225727,
+              "mean": 771357.3503999998,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"160kB / 170MB\",\"CPUPerc\":\"0.27%\",\"Container\":\"kiqme-skb-0c8d555ac76e-1-redis-everysec\",\"ID\":\"45195673153b\",\"MemPerc\":\"15.39%\",\"MemUsage\":\"19.7MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-1-redis-everysec\",\"NetIO\":\"72.2MB / 62.7MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 437562,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:04:55.912967809Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 1,
+      "variant": "redis-always",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-redis-always",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/1-redis-always,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2694 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:ccca1796a7d40112f237ce639508f128534f591a\r\ntcp_port:6380\r\nserver_time_usec:1797703513108270\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541401\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "appendfsync": "always",
+        "appendonly": "yes",
+        "auto-aof-rewrite-percentage": "0",
+        "save": ""
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-redis-always-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32810/0",
+        "--tag",
+        "redis-always",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 39.57169525799691,
+      "benchmark": {
+        "tag": "redis-always",
+        "timestamp": "2026-12-19T18:05:52.614105458+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32810/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 17.832,
+            "jobs_per_sec": 2803.9,
+            "timed_out": false,
+            "throughput_per_sec": [
+              2774,
+              2845,
+              2780,
+              2692,
+              2735,
+              2859,
+              2851,
+              2870,
+              2855,
+              2894,
+              2870,
+              2851,
+              2856,
+              2905,
+              2702,
+              2589,
+              2631
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                2042879,
+                2928639,
+                3827711,
+                4775935,
+                5693439,
+                6606847,
+                7487487,
+                8437759,
+                9347071,
+                10264575,
+                11173887,
+                12091391,
+                12992511,
+                13910015,
+                14811135,
+                15728639,
+                16678911
+              ],
+              "p90": [
+                2398207,
+                3293183,
+                4206591,
+                5148671,
+                6057983,
+                6967295,
+                7868415,
+                8790015,
+                9699327,
+                10641407,
+                11550719,
+                12460031,
+                13361151,
+                14270463,
+                15171583,
+                16105471,
+                17022975
+              ],
+              "p99": [
+                2484223,
+                3381247,
+                4296703,
+                5214207,
+                6143999,
+                7057407,
+                7958527,
+                8880127,
+                9773055,
+                10698751,
+                11632639,
+                12550143,
+                13451263,
+                14360575,
+                15261695,
+                16203775,
+                17104895
+              ],
+              "p999": [
+                2494463,
+                3389439,
+                4304895,
+                5222399,
+                6152191,
+                7065599,
+                7970815,
+                8888319,
+                9789439,
+                10706943,
+                11640831,
+                12558335,
+                13459455,
+                14368767,
+                15269887,
+                16211967,
+                17121279
+              ],
+              "max": [
+                2494463,
+                3389439,
+                4304895,
+                5222399,
+                6152191,
+                7065599,
+                7970815,
+                8888319,
+                9789439,
+                10706943,
+                11640831,
+                12558335,
+                13459455,
+                14368767,
+                15269887,
+                16211967,
+                17121279
+              ]
+            },
+            "latency_us": {
+              "p50": 9707519,
+              "p75": 13705215,
+              "p90": 16228351,
+              "p95": 17104895,
+              "p99": 17711103,
+              "p99_9": 17858559,
+              "p99_99": 17874943,
+              "max": 17874943,
+              "mean": 9704399.216640005,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 3.178,
+            "jobs_per_sec": 15734.2,
+            "timed_out": false,
+            "throughput_per_sec": [
+              14472,
+              16667,
+              16013
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                2162687,
+                2605055,
+                3082239
+              ],
+              "p999": [
+                2199551,
+                2668543,
+                3141631
+              ],
+              "max": [
+                2201599,
+                2668543,
+                3141631
+              ],
+              "p50": [
+                2006015,
+                2428927,
+                2877439
+              ],
+              "p99": [
+                2197503,
+                2660351,
+                3129343
+              ]
+            },
+            "latency_us": {
+              "p50": 2480127,
+              "p75": 2832383,
+              "p90": 3065855,
+              "p95": 3135487,
+              "p99": 3184639,
+              "p99_9": 3207167,
+              "p99_99": 3211263,
+              "max": 3211263,
+              "mean": 2493295.53408,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 2.001,
+            "jobs_per_sec": 24989.1,
+            "timed_out": false,
+            "throughput_per_sec": [
+              24079
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1885183
+              ],
+              "p99": [
+                1879039
+              ],
+              "p90": [
+                1860607
+              ],
+              "p999": [
+                1882111
+              ],
+              "p50": [
+                1835007
+              ]
+            },
+            "latency_us": {
+              "p50": 1876991,
+              "p75": 1935359,
+              "p90": 1982463,
+              "p95": 2002943,
+              "p99": 2023423,
+              "p99_9": 2031615,
+              "p99_99": 2032639,
+              "max": 2032639,
+              "mean": 1887766.8351999994,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.519,
+            "jobs_per_sec": 32910.5,
+            "timed_out": false,
+            "throughput_per_sec": [
+              31918
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p99": [
+                1727487
+              ],
+              "p50": [
+                1657855
+              ],
+              "p999": [
+                1733631
+              ],
+              "p90": [
+                1700863
+              ],
+              "max": [
+                1738751
+              ]
+            },
+            "latency_us": {
+              "p50": 1630207,
+              "p75": 1668095,
+              "p90": 1690623,
+              "p95": 1707007,
+              "p99": 1725439,
+              "p99_9": 1732607,
+              "p99_99": 1733631,
+              "max": 1738751,
+              "mean": 1624319.6108799991,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 350MB\",\"CPUPerc\":\"0.32%\",\"Container\":\"kiqme-skb-0c8d555ac76e-1-redis-always\",\"ID\":\"fb2f9b8c75ae\",\"MemPerc\":\"17.49%\",\"MemUsage\":\"22.39MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-1-redis-always\",\"NetIO\":\"72.2MB / 62.8MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 437922,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:05:13.02120515Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 1,
+      "variant": "kiqme-redb",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-kiqme-redb",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/1-kiqme-redb,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "/usr/local/bin/kiqme",
+        "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+        "--bind",
+        "0.0.0.0:6380",
+        "--max-connections",
+        "512",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096",
+        "--data",
+        "/data/store.redb"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nserver_name:kiqme\r\nkiqme_version:0.1.0\r\nredis_version:7.0.0\r\nkiqme_redis_version_purpose:sidekiq_minimum_version_check\r\nredis_mode:standalone\r\nprocess_id:1\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\n",
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-kiqme-redb-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32811/0",
+        "--tag",
+        "kiqme-redb",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 45.09434622000117,
+      "benchmark": {
+        "tag": "kiqme-redb",
+        "timestamp": "2026-12-19T18:06:40.228106601+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32811/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 14.885,
+            "jobs_per_sec": 3359.1,
+            "timed_out": false,
+            "throughput_per_sec": [
+              3193,
+              3243,
+              3289,
+              3361,
+              3437,
+              3400,
+              3475,
+              3469,
+              3162,
+              3218,
+              3612,
+              3475,
+              3232,
+              3338
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                5160959,
+                5873663,
+                6615039,
+                7323647,
+                8011775,
+                8757247,
+                9428991,
+                10149887,
+                10854399,
+                11509759,
+                12189695,
+                12861439,
+                13615103,
+                14376959
+              ],
+              "p90": [
+                5099519,
+                5795839,
+                6520831,
+                7245823,
+                7925759,
+                8658943,
+                9363455,
+                10051583,
+                10764287,
+                11452415,
+                12083199,
+                12804095,
+                13516799,
+                14278655
+              ],
+              "p50": [
+                4849663,
+                5517311,
+                6246399,
+                6938623,
+                7663615,
+                8351743,
+                9093119,
+                9773055,
+                10461183,
+                11223039,
+                11837439,
+                12525567,
+                13246463,
+                13975551
+              ],
+              "max": [
+                5160959,
+                5873663,
+                6615039,
+                7327743,
+                8011775,
+                8757247,
+                9428991,
+                10149887,
+                10862591,
+                11509759,
+                12189695,
+                12861439,
+                13615103,
+                14376959
+              ],
+              "p99": [
+                5152767,
+                5861375,
+                6602751,
+                7315455,
+                8003583,
+                8749055,
+                9420799,
+                10141695,
+                10846207,
+                11501567,
+                12181503,
+                12853247,
+                13606911,
+                14368767
+              ]
+            },
+            "latency_us": {
+              "p50": 9748479,
+              "p75": 12287999,
+              "p90": 13934591,
+              "p95": 14467071,
+              "p99": 14876671,
+              "p99_9": 14974975,
+              "p99_99": 14991359,
+              "max": 14999551,
+              "mean": 9748951.08096,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 3.394,
+            "jobs_per_sec": 14730.0,
+            "timed_out": false,
+            "throughput_per_sec": [
+              12934,
+              15778,
+              15300
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                4243455,
+                4028415,
+                3731455
+              ],
+              "p99": [
+                4304895,
+                4206591,
+                3901439
+              ],
+              "max": [
+                4308991,
+                4239359,
+                3909631
+              ],
+              "p90": [
+                4284415,
+                4161535,
+                3844095
+              ],
+              "p999": [
+                4308991,
+                4239359,
+                3909631
+              ]
+            },
+            "latency_us": {
+              "p50": 3946495,
+              "p75": 4198399,
+              "p90": 4251647,
+              "p95": 4272127,
+              "p99": 4296703,
+              "p99_9": 4308991,
+              "p99_99": 4308991,
+              "max": 4308991,
+              "mean": 3932403.89632,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 1.988,
+            "jobs_per_sec": 25154.5,
+            "timed_out": false,
+            "throughput_per_sec": [
+              24058
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                3495935
+              ],
+              "p90": [
+                3438591
+              ],
+              "p999": [
+                3495935
+              ],
+              "p50": [
+                3231743
+              ],
+              "p99": [
+                3487743
+              ]
+            },
+            "latency_us": {
+              "p50": 2914303,
+              "p75": 3217407,
+              "p90": 3387391,
+              "p95": 3436543,
+              "p99": 3477503,
+              "p99_9": 3493887,
+              "p99_99": 3495935,
+              "max": 3495935,
+              "mean": 2880963.512319998,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.342,
+            "jobs_per_sec": 37258.0,
+            "timed_out": false,
+            "throughput_per_sec": [
+              36865
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                3342335
+              ],
+              "p90": [
+                3192831
+              ],
+              "p99": [
+                3334143
+              ],
+              "p50": [
+                2582527
+              ],
+              "max": [
+                3342335
+              ]
+            },
+            "latency_us": {
+              "p50": 2328575,
+              "p75": 2887679,
+              "p90": 3145727,
+              "p95": 3231743,
+              "p99": 3330047,
+              "p99_9": 3342335,
+              "p99_99": 3342335,
+              "max": 3342335,
+              "mean": 2365260.5952000017,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"12.3kB / 2.68GB\",\"CPUPerc\":\"0.03%\",\"Container\":\"kiqme-skb-0c8d555ac76e-1-kiqme-redb\",\"ID\":\"258c08a53b2b\",\"MemPerc\":\"16.18%\",\"MemUsage\":\"20.71MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-1-kiqme-redb\",\"NetIO\":\"72.4MB / 63.1MB\",\"PIDs\":\"5\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 438360,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:05:55.158372699Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 1,
+      "variant": "redis-memory",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-redis-memory",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/1-redis-memory,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "no",
+        "--appendfsync",
+        "everysec",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2694 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:97c4e043eab42c5ee603f73c6ce7325186616707\r\ntcp_port:6380\r\nserver_time_usec:1797703602891353\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541490\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "save": "",
+        "auto-aof-rewrite-percentage": "0",
+        "appendfsync": "everysec",
+        "appendonly": "no"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-1-redis-memory-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32813/0",
+        "--tag",
+        "redis-memory",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 14.029297471999598,
+      "benchmark": {
+        "tag": "redis-memory",
+        "timestamp": "2026-12-19T18:06:56.854625476+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32813/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 1.185,
+            "jobs_per_sec": 42187.4,
+            "timed_out": false,
+            "throughput_per_sec": [
+              41777
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1035263
+              ],
+              "p90": [
+                951807
+              ],
+              "p50": [
+                630783
+              ],
+              "p999": [
+                1034751
+              ],
+              "p99": [
+                1027071
+              ]
+            },
+            "latency_us": {
+              "p50": 711167,
+              "p75": 949247,
+              "p90": 1092607,
+              "p95": 1140735,
+              "p99": 1177599,
+              "p99_9": 1187839,
+              "p99_99": 1188863,
+              "max": 1188863,
+              "mean": 707296.9971200002,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 1.142,
+            "jobs_per_sec": 43779.8,
+            "timed_out": false,
+            "throughput_per_sec": [
+              43904
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                645631
+              ],
+              "p90": [
+                948223
+              ],
+              "p99": [
+                1019391
+              ],
+              "p999": [
+                1029119
+              ],
+              "max": [
+                1030143
+              ]
+            },
+            "latency_us": {
+              "p50": 697343,
+              "p75": 916479,
+              "p90": 1048575,
+              "p95": 1093631,
+              "p99": 1135615,
+              "p99_9": 1144831,
+              "p99_99": 1145855,
+              "max": 1145855,
+              "mean": 706127.96928,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 1.115,
+            "jobs_per_sec": 44825.0,
+            "timed_out": false,
+            "throughput_per_sec": [
+              44489
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                661503
+              ],
+              "max": [
+                1032703
+              ],
+              "p90": [
+                956927
+              ],
+              "p99": [
+                1025535
+              ],
+              "p999": [
+                1032191
+              ]
+            },
+            "latency_us": {
+              "p50": 707071,
+              "p75": 912895,
+              "p90": 1039871,
+              "p95": 1080319,
+              "p99": 1110015,
+              "p99_9": 1117183,
+              "p99_99": 1118207,
+              "max": 1118207,
+              "mean": 708484.9535999991,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.164,
+            "jobs_per_sec": 42940.1,
+            "timed_out": false,
+            "throughput_per_sec": [
+              42201
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1045503
+              ],
+              "p50": [
+                636415
+              ],
+              "p90": [
+                965631
+              ],
+              "p99": [
+                1036799
+              ],
+              "p999": [
+                1041919
+              ]
+            },
+            "latency_us": {
+              "p50": 711679,
+              "p75": 956415,
+              "p90": 1086463,
+              "p95": 1129471,
+              "p99": 1159167,
+              "p99_9": 1167359,
+              "p99_99": 1168383,
+              "max": 1168383,
+              "mean": 720766.7148799989,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 0B\",\"CPUPerc\":\"0.32%\",\"Container\":\"kiqme-skb-0c8d555ac76e-1-redis-memory\",\"ID\":\"14a7f66832d0\",\"MemPerc\":\"13.60%\",\"MemUsage\":\"17.41MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-1-redis-memory\",\"NetIO\":\"72.2MB / 62.7MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 438820,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:06:42.811188342Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 2,
+      "variant": "kiqme-redb",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-kiqme-redb",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/2-kiqme-redb,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "/usr/local/bin/kiqme",
+        "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+        "--bind",
+        "0.0.0.0:6380",
+        "--max-connections",
+        "512",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096",
+        "--data",
+        "/data/store.redb"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nserver_name:kiqme\r\nkiqme_version:0.1.0\r\nredis_version:7.0.0\r\nkiqme_redis_version_purpose:sidekiq_minimum_version_check\r\nredis_mode:standalone\r\nprocess_id:1\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\n",
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-kiqme-redb-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32815/0",
+        "--tag",
+        "kiqme-redb",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 43.873950394998246,
+      "benchmark": {
+        "tag": "kiqme-redb",
+        "timestamp": "2026-12-19T18:07:43.353825332+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32815/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 14.764,
+            "jobs_per_sec": 3386.7,
+            "timed_out": false,
+            "throughput_per_sec": [
+              3371,
+              3467,
+              3434,
+              3276,
+              3140,
+              3529,
+              3466,
+              3280,
+              3310,
+              3430,
+              3454,
+              3438,
+              3441,
+              3431
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                4968447,
+                5668863,
+                6389759,
+                7086079,
+                7843839,
+                8527871,
+                9191423,
+                9912319,
+                10641407,
+                11329535,
+                12058623,
+                12746751,
+                13500415,
+                14196735
+              ],
+              "p99": [
+                5017599,
+                5758975,
+                6434815,
+                7172095,
+                7917567,
+                8585215,
+                9289727,
+                10010623,
+                10682367,
+                11419647,
+                12115967,
+                12836863,
+                13582335,
+                14262271
+              ],
+              "p999": [
+                5025791,
+                5767167,
+                6443007,
+                7184383,
+                7929855,
+                8593407,
+                9297919,
+                10018815,
+                10690559,
+                11427839,
+                12124159,
+                12845055,
+                13590527,
+                14270463
+              ],
+              "max": [
+                5025791,
+                5767167,
+                6443007,
+                7184383,
+                7929855,
+                8601599,
+                9297919,
+                10018815,
+                10690559,
+                11427839,
+                12124159,
+                12845055,
+                13590527,
+                14270463
+              ],
+              "p50": [
+                4722687,
+                5373951,
+                6111231,
+                6799359,
+                7548927,
+                8232959,
+                8937471,
+                9584639,
+                10362879,
+                11059199,
+                11755519,
+                12484607,
+                13189119,
+                13926399
+              ]
+            },
+            "latency_us": {
+              "p50": 9527295,
+              "p75": 12189695,
+              "p90": 13754367,
+              "p95": 14278655,
+              "p99": 14729215,
+              "p99_9": 14843903,
+              "p99_99": 14852095,
+              "max": 14860287,
+              "mean": 9573013.995520003,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 3.501,
+            "jobs_per_sec": 14282.4,
+            "timed_out": false,
+            "throughput_per_sec": [
+              13114,
+              14200,
+              15050
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                3262463,
+                3407871,
+                3504127
+              ],
+              "p90": [
+                3223551,
+                3371007,
+                3475455
+              ],
+              "max": [
+                3264511,
+                3407871,
+                3504127
+              ],
+              "p50": [
+                3194879,
+                3297279,
+                3434495
+              ],
+              "p99": [
+                3256319,
+                3399679,
+                3495935
+              ]
+            },
+            "latency_us": {
+              "p50": 3358719,
+              "p75": 3450879,
+              "p90": 3493887,
+              "p95": 3512319,
+              "p99": 3540991,
+              "p99_9": 3553279,
+              "p99_99": 3555327,
+              "max": 3557375,
+              "mean": 3342963.9577600015,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 2.015,
+            "jobs_per_sec": 24814.9,
+            "timed_out": false,
+            "throughput_per_sec": [
+              24583,
+              24980
+            ],
+            "errors_per_sec": [
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                3166207,
+                2596863
+              ],
+              "p50": [
+                2840575,
+                2334719
+              ],
+              "p99": [
+                3158015,
+                2586623
+              ],
+              "p90": [
+                3086335,
+                2521087
+              ],
+              "p999": [
+                3166207,
+                2594815
+              ]
+            },
+            "latency_us": {
+              "p50": 2566143,
+              "p75": 2836479,
+              "p90": 3010559,
+              "p95": 3084287,
+              "p99": 3149823,
+              "p99_9": 3164159,
+              "p99_99": 3166207,
+              "max": 3166207,
+              "mean": 2585281.884159997,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.37,
+            "jobs_per_sec": 36501.2,
+            "timed_out": false,
+            "throughput_per_sec": [
+              35806
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                2703359
+              ],
+              "p90": [
+                3385343
+              ],
+              "p99": [
+                3516415
+              ],
+              "p999": [
+                3524607
+              ],
+              "max": [
+                3526655
+              ]
+            },
+            "latency_us": {
+              "p50": 2437119,
+              "p75": 2932735,
+              "p90": 3311615,
+              "p95": 3434495,
+              "p99": 3514367,
+              "p99_9": 3524607,
+              "p99_99": 3526655,
+              "max": 3526655,
+              "mean": 2417946.183680001,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"24.6kB / 2.68GB\",\"CPUPerc\":\"0.03%\",\"Container\":\"kiqme-skb-0c8d555ac76e-2-kiqme-redb\",\"ID\":\"4661f4a9b558\",\"MemPerc\":\"16.19%\",\"MemUsage\":\"20.73MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-2-kiqme-redb\",\"NetIO\":\"72.4MB / 63.1MB\",\"PIDs\":\"5\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 439200,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:06:59.517827885Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 2,
+      "variant": "redis-always",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-redis-always",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/2-redis-always,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2694 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:16352bb7bc834f58fa1a03da89f8218f2f538b6d\r\ntcp_port:6380\r\nserver_time_usec:1797703665881001\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541553\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "auto-aof-rewrite-percentage": "0",
+        "appendfsync": "always",
+        "save": "",
+        "appendonly": "yes"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-redis-always-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32816/0",
+        "--tag",
+        "redis-always",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 40.07293787399976,
+      "benchmark": {
+        "tag": "redis-always",
+        "timestamp": "2026-12-19T18:08:25.887781173+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32816/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 17.791,
+            "jobs_per_sec": 2810.4,
+            "timed_out": false,
+            "throughput_per_sec": [
+              2751,
+              2840,
+              2872,
+              2875,
+              2830,
+              2873,
+              2926,
+              2682,
+              2525,
+              2765,
+              3013,
+              2860,
+              2845,
+              2905,
+              2700,
+              2675,
+              2824
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                2590719,
+                3487743,
+                4390911,
+                5283839,
+                6180863,
+                7098367,
+                8007679,
+                8921087,
+                9822207,
+                10756095,
+                11657215,
+                12566527,
+                13475839,
+                14385151,
+                15286271,
+                16220159,
+                17121279
+              ],
+              "p99": [
+                2580479,
+                3477503,
+                4382719,
+                5275647,
+                6168575,
+                7090175,
+                7999487,
+                8912895,
+                9805823,
+                10747903,
+                11649023,
+                12558335,
+                13467647,
+                14376959,
+                15278079,
+                16211967,
+                17104895
+              ],
+              "p90": [
+                2494463,
+                3383295,
+                4292607,
+                5193727,
+                6115327,
+                7008255,
+                7909375,
+                8822783,
+                9748479,
+                10649599,
+                11558911,
+                12468223,
+                13377535,
+                14278655,
+                15204351,
+                16121855,
+                17022975
+              ],
+              "p999": [
+                2590719,
+                3487743,
+                4390911,
+                5283839,
+                6180863,
+                7098367,
+                8007679,
+                8921087,
+                9822207,
+                10756095,
+                11657215,
+                12566527,
+                13475839,
+                14385151,
+                15286271,
+                16220159,
+                17121279
+              ],
+              "p50": [
+                2142207,
+                3022847,
+                3934207,
+                4857855,
+                5750783,
+                6647807,
+                7540735,
+                8454143,
+                9363455,
+                10321919,
+                11190271,
+                12107775,
+                13008895,
+                13918207,
+                14852095,
+                15753215,
+                16662527
+              ]
+            },
+            "latency_us": {
+              "p50": 9764863,
+              "p75": 13737983,
+              "p90": 16228351,
+              "p95": 17022975,
+              "p99": 17661951,
+              "p99_9": 17809407,
+              "p99_99": 17825791,
+              "max": 17825791,
+              "mean": 9719641.241600005,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 3.164,
+            "jobs_per_sec": 15803.4,
+            "timed_out": false,
+            "throughput_per_sec": [
+              14715,
+              16471,
+              16171
+            ],
+            "errors_per_sec": [
+              0,
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                2164735,
+                2637823,
+                3096575
+              ],
+              "p99": [
+                2156543,
+                2629631,
+                3090431
+              ],
+              "p90": [
+                2121727,
+                2582527,
+                3043327
+              ],
+              "p50": [
+                1965055,
+                2400255,
+                2852863
+              ],
+              "max": [
+                2164735,
+                2639871,
+                3098623
+              ]
+            },
+            "latency_us": {
+              "p50": 2455551,
+              "p75": 2803711,
+              "p90": 3026943,
+              "p95": 3100671,
+              "p99": 3164159,
+              "p99_9": 3192831,
+              "p99_99": 3194879,
+              "max": 3194879,
+              "mean": 2457041.6332800006,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 2.035,
+            "jobs_per_sec": 24565.7,
+            "timed_out": false,
+            "throughput_per_sec": [
+              23958,
+              25144
+            ],
+            "errors_per_sec": [
+              0,
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                1798143,
+                1943551
+              ],
+              "max": [
+                1886207,
+                2053119
+              ],
+              "p90": [
+                1856511,
+                2028543
+              ],
+              "p99": [
+                1878015,
+                2047999
+              ],
+              "p999": [
+                1886207,
+                2053119
+              ]
+            },
+            "latency_us": {
+              "p50": 1878015,
+              "p75": 1950719,
+              "p90": 2019327,
+              "p95": 2034687,
+              "p99": 2049023,
+              "p99_9": 2059263,
+              "p99_99": 2062335,
+              "max": 2062335,
+              "mean": 1881419.776,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.607,
+            "jobs_per_sec": 31109.8,
+            "timed_out": false,
+            "throughput_per_sec": [
+              29603
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                1980415
+              ],
+              "p50": [
+                1851391
+              ],
+              "max": [
+                1981439
+              ],
+              "p99": [
+                1975295
+              ],
+              "p90": [
+                1944575
+              ]
+            },
+            "latency_us": {
+              "p50": 1823743,
+              "p75": 1863679,
+              "p90": 1927167,
+              "p95": 1950719,
+              "p99": 1973247,
+              "p99_9": 1980415,
+              "p99_99": 1981439,
+              "max": 1981439,
+              "mean": 1809064.2432000008,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 350MB\",\"CPUPerc\":\"0.29%\",\"Container\":\"kiqme-skb-0c8d555ac76e-2-redis-always\",\"ID\":\"21b27413a40c\",\"MemPerc\":\"16.99%\",\"MemUsage\":\"21.75MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-2-redis-always\",\"NetIO\":\"72.3MB / 62.8MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 439567,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:07:45.795015655Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 2,
+      "variant": "redis-everysec",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-redis-everysec",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/2-redis-everysec,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "everysec",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2694 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:2059ac170ac2b647205df005f76b846c9f5aa34b\r\ntcp_port:6380\r\nserver_time_usec:1797703708439627\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541596\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "save": "",
+        "appendonly": "yes",
+        "appendfsync": "everysec",
+        "auto-aof-rewrite-percentage": "0"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-redis-everysec-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32817/0",
+        "--tag",
+        "redis-everysec",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 14.436402933999489,
+      "benchmark": {
+        "tag": "redis-everysec",
+        "timestamp": "2026-12-19T18:08:42.810536439+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32817/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 1.277,
+            "jobs_per_sec": 39166.5,
+            "timed_out": false,
+            "throughput_per_sec": [
+              39574
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                1000959
+              ],
+              "p99": [
+                1069055
+              ],
+              "p999": [
+                1078271
+              ],
+              "p50": [
+                708607
+              ],
+              "max": [
+                1079295
+              ]
+            },
+            "latency_us": {
+              "p50": 803327,
+              "p75": 1039871,
+              "p90": 1190911,
+              "p95": 1235967,
+              "p99": 1271807,
+              "p99_9": 1282047,
+              "p99_99": 1282047,
+              "max": 1283071,
+              "mean": 804739.6531199992,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 1.145,
+            "jobs_per_sec": 43663.9,
+            "timed_out": false,
+            "throughput_per_sec": [
+              43556
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p999": [
+                1038847
+              ],
+              "p50": [
+                718847
+              ],
+              "p90": [
+                979967
+              ],
+              "p99": [
+                1033727
+              ],
+              "max": [
+                1039871
+              ]
+            },
+            "latency_us": {
+              "p50": 768511,
+              "p75": 955903,
+              "p90": 1060863,
+              "p95": 1101823,
+              "p99": 1138687,
+              "p99_9": 1148927,
+              "p99_99": 1149951,
+              "max": 1149951,
+              "mean": 759430.0799999993,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 1.143,
+            "jobs_per_sec": 43761.2,
+            "timed_out": false,
+            "throughput_per_sec": [
+              43356
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1040895
+              ],
+              "p50": [
+                689663
+              ],
+              "p90": [
+                966655
+              ],
+              "p99": [
+                1035263
+              ],
+              "p999": [
+                1040383
+              ]
+            },
+            "latency_us": {
+              "p50": 739327,
+              "p75": 944127,
+              "p90": 1067007,
+              "p95": 1103871,
+              "p99": 1135615,
+              "p99_9": 1145855,
+              "p99_99": 1145855,
+              "max": 1145855,
+              "mean": 738233.7689599992,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.212,
+            "jobs_per_sec": 41243.8,
+            "timed_out": false,
+            "throughput_per_sec": [
+              39922
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                1008639
+              ],
+              "p50": [
+                746495
+              ],
+              "p99": [
+                1061887
+              ],
+              "p999": [
+                1068031
+              ],
+              "max": [
+                1069055
+              ]
+            },
+            "latency_us": {
+              "p50": 827903,
+              "p75": 1034751,
+              "p90": 1142783,
+              "p95": 1177599,
+              "p99": 1208319,
+              "p99_9": 1216511,
+              "p99_99": 1217535,
+              "max": 1217535,
+              "mean": 818263.2447999998,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"135kB / 170MB\",\"CPUPerc\":\"0.43%\",\"Container\":\"kiqme-skb-0c8d555ac76e-2-redis-everysec\",\"ID\":\"f11ca511d9a4\",\"MemPerc\":\"14.90%\",\"MemUsage\":\"19.07MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-2-redis-everysec\",\"NetIO\":\"72.2MB / 62.7MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 440010,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:08:28.358066766Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 2,
+      "variant": "kiqme-memory",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-kiqme-memory",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/2-kiqme-memory,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "/usr/local/bin/kiqme",
+        "sha256:65a07654d49fa027157bdb4d1a630803adb8c5ed18c9849b9676b47e39a53320",
+        "--bind",
+        "0.0.0.0:6380",
+        "--max-connections",
+        "512",
+        "--cache-bytes",
+        "16777216",
+        "--max-frame",
+        "1048576",
+        "--max-args",
+        "4096"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nserver_name:kiqme\r\nkiqme_version:0.1.0\r\nredis_version:7.0.0\r\nkiqme_redis_version_purpose:sidekiq_minimum_version_check\r\nredis_mode:standalone\r\nprocess_id:1\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\n",
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-kiqme-memory-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32819/0",
+        "--tag",
+        "kiqme-memory",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 12.351455453994276,
+      "benchmark": {
+        "tag": "kiqme-memory",
+        "timestamp": "2026-12-19T18:08:57.740027310+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32819/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 0.933,
+            "jobs_per_sec": 53569.9,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 579583,
+              "p75": 755199,
+              "p90": 865791,
+              "p95": 901631,
+              "p99": 929279,
+              "p99_9": 935935,
+              "p99_99": 936447,
+              "max": 936959,
+              "mean": 579684.8691200005,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 0.79,
+            "jobs_per_sec": 63307.4,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 542719,
+              "p75": 659967,
+              "p90": 737279,
+              "p95": 764415,
+              "p99": 785919,
+              "p99_9": 791551,
+              "p99_99": 792063,
+              "max": 792063,
+              "mean": 538181.6959999998,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 0.727,
+            "jobs_per_sec": 68820.4,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 505087,
+              "p75": 622591,
+              "p90": 685055,
+              "p95": 706047,
+              "p99": 724991,
+              "p99_9": 730111,
+              "p99_99": 730111,
+              "max": 730111,
+              "mean": 504587.3587200001,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 0.72,
+            "jobs_per_sec": 69432.4,
+            "timed_out": false,
+            "throughput_per_sec": [],
+            "errors_per_sec": [],
+            "latency_per_sec_us": {},
+            "latency_us": {
+              "p50": 468479,
+              "p75": 593919,
+              "p90": 670207,
+              "p95": 693759,
+              "p99": 716799,
+              "p99_9": 721407,
+              "p99_99": 721919,
+              "max": 721919,
+              "mean": 469689.4707199997,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 0B\",\"CPUPerc\":\"0.03%\",\"Container\":\"kiqme-skb-0c8d555ac76e-2-kiqme-memory\",\"ID\":\"2a12f065d4ce\",\"MemPerc\":\"12.91%\",\"MemUsage\":\"16.52MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-2-kiqme-memory\",\"NetIO\":\"72.4MB / 63MB\",\"PIDs\":\"4\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 440382,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:08:45.418784686Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    },
+    {
+      "trial": 2,
+      "variant": "redis-memory",
+      "server_command": [
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-redis-memory",
+        "--memory",
+        "134217728",
+        "--memory-swap",
+        "134217728",
+        "--cpus",
+        "2",
+        "--pids-limit",
+        "512",
+        "--user",
+        "1000:1000",
+        "--env",
+        "MALLOC_ARENA_MAX=2",
+        "--mount",
+        "type=bind,source=/home/eric/src/kiqme/target/sidekiq-redis-matched-v2/2-redis-memory,target=/data",
+        "--publish",
+        "127.0.0.1::6380",
+        "--entrypoint",
+        "redis-server",
+        "sha256:0c5aa71b4cd1ca5d6eab1d82dff694d1fd12d90fa732bab9215b4ea15dee440d",
+        "--bind",
+        "0.0.0.0",
+        "--port",
+        "6380",
+        "--protected-mode",
+        "no",
+        "--save",
+        "",
+        "--dir",
+        "/data",
+        "--appendonly",
+        "no",
+        "--appendfsync",
+        "everysec",
+        "--auto-aof-rewrite-percentage",
+        "0"
+      ],
+      "host_config": {
+        "Memory": 134217728,
+        "MemorySwap": 134217728,
+        "NanoCpus": 2000000000,
+        "PidsLimit": 512
+      },
+      "server_info": "# Server\r\nredis_version:8.12.2\r\nredis_git_sha1:00000000\r\nredis_git_dirty:1\r\nredis_build_id:be47412bf08a7a60\r\nredis_mode:standalone\r\nos:Linux 6.12.122+deb13-amd64 x86_64\r\narch_bits:64\r\nmonotonic_clock:X86 TSC @ 2694 ticks/us\r\nmultiplexing_api:epoll\r\natomicvar_api:c11-builtin\r\ngcc_version:14.2.0\r\nprocess_id:1\r\nprocess_supervised:no\r\nrun_id:5dbd2759b4a40f8919a726a65a79f42665a50f27\r\ntcp_port:6380\r\nserver_time_usec:1797703740220233\r\nuptime_in_seconds:0\r\nuptime_in_days:0\r\nhz:10\r\nconfigured_hz:10\r\nlru_clock:2541628\r\nexecutable:/data/redis-server\r\nconfig_file:\r\nio_threads_active:0\r\nlistener0:name=tcp,bind=0.0.0.0,port=6380\r\n",
+      "redis_config": {
+        "save": "",
+        "appendfsync": "everysec",
+        "appendonly": "no",
+        "auto-aof-rewrite-percentage": "0"
+      },
+      "benchmark_command": [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        "kiqme-skb-0c8d555ac76e-2-redis-memory-client",
+        "--network",
+        "host",
+        "sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d",
+        "--url",
+        "redis://127.0.0.1:32820/0",
+        "--tag",
+        "redis-memory",
+        "--workers",
+        "10,50,100,200",
+        "--jobs",
+        "50000",
+        "--warmup-jobs",
+        "0",
+        "--payload-size",
+        "6",
+        "--timeout",
+        "120",
+        "--quiet",
+        "--output",
+        "-"
+      ],
+      "wall_seconds_including_prefill": 14.034461029004888,
+      "benchmark": {
+        "tag": "redis-memory",
+        "timestamp": "2026-12-19T18:09:14.190065134+00:00",
+        "config": {
+          "url": "redis://127.0.0.1:32820/0",
+          "workers": [
+            10,
+            50,
+            100,
+            200
+          ],
+          "jobs_per_trial": 50000,
+          "queues": [
+            "default"
+          ],
+          "warmup_jobs": 0
+        },
+        "results": [
+          {
+            "workers": 10,
+            "total_jobs": 50000,
+            "duration_s": 1.195,
+            "jobs_per_sec": 41852.2,
+            "timed_out": false,
+            "throughput_per_sec": [
+              42235
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p90": [
+                966143
+              ],
+              "p50": [
+                652799
+              ],
+              "max": [
+                1041919
+              ],
+              "p999": [
+                1040895
+              ],
+              "p99": [
+                1036287
+              ]
+            },
+            "latency_us": {
+              "p50": 723455,
+              "p75": 956415,
+              "p90": 1096703,
+              "p95": 1153023,
+              "p99": 1189887,
+              "p99_9": 1199103,
+              "p99_99": 1199103,
+              "max": 1200127,
+              "mean": 722070.6854399997,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 50,
+            "total_jobs": 50000,
+            "duration_s": 1.138,
+            "jobs_per_sec": 43953.9,
+            "timed_out": false,
+            "throughput_per_sec": [
+              43124
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1032191
+              ],
+              "p90": [
+                956415
+              ],
+              "p99": [
+                1025535
+              ],
+              "p50": [
+                665599
+              ],
+              "p999": [
+                1031167
+              ]
+            },
+            "latency_us": {
+              "p50": 728063,
+              "p75": 933375,
+              "p90": 1060863,
+              "p95": 1098751,
+              "p99": 1130495,
+              "p99_9": 1139711,
+              "p99_99": 1141759,
+              "max": 1141759,
+              "mean": 720028.8947199989,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 100,
+            "total_jobs": 50000,
+            "duration_s": 1.144,
+            "jobs_per_sec": 43703.0,
+            "timed_out": false,
+            "throughput_per_sec": [
+              43179
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "p50": [
+                637951
+              ],
+              "p99": [
+                1025023
+              ],
+              "p999": [
+                1031167
+              ],
+              "max": [
+                1032191
+              ],
+              "p90": [
+                956415
+              ]
+            },
+            "latency_us": {
+              "p50": 702463,
+              "p75": 929791,
+              "p90": 1063935,
+              "p95": 1106943,
+              "p99": 1138687,
+              "p99_9": 1146879,
+              "p99_99": 1147903,
+              "max": 1147903,
+              "mean": 695672.7564799995,
+              "total_count": 50000
+            },
+            "errors": 0
+          },
+          {
+            "workers": 200,
+            "total_jobs": 50000,
+            "duration_s": 1.184,
+            "jobs_per_sec": 42216.4,
+            "timed_out": false,
+            "throughput_per_sec": [
+              42558
+            ],
+            "errors_per_sec": [
+              0
+            ],
+            "latency_per_sec_us": {
+              "max": [
+                1039359
+              ],
+              "p90": [
+                957951
+              ],
+              "p99": [
+                1030143
+              ],
+              "p50": [
+                672255
+              ],
+              "p999": [
+                1038335
+              ]
+            },
+            "latency_us": {
+              "p50": 730111,
+              "p75": 944127,
+              "p90": 1087487,
+              "p95": 1139711,
+              "p99": 1178623,
+              "p99_9": 1187839,
+              "p99_99": 1188863,
+              "max": 1188863,
+              "mean": 737319.2012799996,
+              "total_count": 50000
+            },
+            "errors": 0
+          }
+        ]
+      },
+      "stats": "{\"BlockIO\":\"0B / 0B\",\"CPUPerc\":\"0.41%\",\"Container\":\"kiqme-skb-0c8d555ac76e-2-redis-memory\",\"ID\":\"946fb17ea266\",\"MemPerc\":\"13.80%\",\"MemUsage\":\"17.66MiB / 128MiB\",\"Name\":\"kiqme-skb-0c8d555ac76e-2-redis-memory\",\"NetIO\":\"72.3MB / 62.8MB\",\"PIDs\":\"6\"}",
+      "state_before_cleanup": {
+        "Status": "running",
+        "Running": true,
+        "Paused": false,
+        "Restarting": false,
+        "OOMKilled": false,
+        "Dead": false,
+        "Pid": 440726,
+        "ExitCode": 0,
+        "Error": "",
+        "StartedAt": "2026-12-19T18:09:00.135786603Z",
+        "FinishedAt": "0001-01-01T00:00:00Z"
+      },
+      "passed": true
+    }
+  ],
+  "summary": {
+    "kiqme-memory": {
+      "10": {
+        "jobs_per_sec_samples": [
+          52308.2,
+          51777.7,
+          53569.9
+        ],
+        "median_jobs_per_sec": 52308.2,
+        "median_p50_ms": 579.583,
+        "median_p99_ms": 948.223
+      },
+      "50": {
+        "jobs_per_sec_samples": [
+          63197.4,
+          61409.1,
+          63307.4
+        ],
+        "median_jobs_per_sec": 63197.4,
+        "median_p50_ms": 542.719,
+        "median_p99_ms": 786.431
+      },
+      "100": {
+        "jobs_per_sec_samples": [
+          69222.8,
+          64090.7,
+          68820.4
+        ],
+        "median_jobs_per_sec": 68820.4,
+        "median_p50_ms": 505.087,
+        "median_p99_ms": 724.991
+      },
+      "200": {
+        "jobs_per_sec_samples": [
+          64103.1,
+          67087.4,
+          69432.4
+        ],
+        "median_jobs_per_sec": 67087.4,
+        "median_p50_ms": 506.623,
+        "median_p99_ms": 741.887
+      }
+    },
+    "redis-memory": {
+      "10": {
+        "jobs_per_sec_samples": [
+          41773.2,
+          42187.4,
+          41852.2
+        ],
+        "median_jobs_per_sec": 41852.2,
+        "median_p50_ms": 715.263,
+        "median_p99_ms": 1188.863
+      },
+      "50": {
+        "jobs_per_sec_samples": [
+          44072.8,
+          43779.8,
+          43953.9
+        ],
+        "median_jobs_per_sec": 43953.9,
+        "median_p50_ms": 728.063,
+        "median_p99_ms": 1130.495
+      },
+      "100": {
+        "jobs_per_sec_samples": [
+          44064.7,
+          44825.0,
+          43703.0
+        ],
+        "median_jobs_per_sec": 44064.7,
+        "median_p50_ms": 707.071,
+        "median_p99_ms": 1127.423
+      },
+      "200": {
+        "jobs_per_sec_samples": [
+          45179.3,
+          42940.1,
+          42216.4
+        ],
+        "median_jobs_per_sec": 42940.1,
+        "median_p50_ms": 711.679,
+        "median_p99_ms": 1159.167
+      }
+    },
+    "kiqme-redb": {
+      "10": {
+        "jobs_per_sec_samples": [
+          3355.5,
+          3359.1,
+          3386.7
+        ],
+        "median_jobs_per_sec": 3359.1,
+        "median_p50_ms": 9691.135,
+        "median_p99_ms": 14852.095
+      },
+      "50": {
+        "jobs_per_sec_samples": [
+          14118.5,
+          14730.0,
+          14282.4
+        ],
+        "median_jobs_per_sec": 14282.4,
+        "median_p50_ms": 3911.679,
+        "median_p99_ms": 4052.991
+      },
+      "100": {
+        "jobs_per_sec_samples": [
+          24354.5,
+          25154.5,
+          24814.9
+        ],
+        "median_jobs_per_sec": 24814.9,
+        "median_p50_ms": 2627.583,
+        "median_p99_ms": 3182.591
+      },
+      "200": {
+        "jobs_per_sec_samples": [
+          38831.7,
+          37258.0,
+          36501.2
+        ],
+        "median_jobs_per_sec": 37258.0,
+        "median_p50_ms": 2328.575,
+        "median_p99_ms": 3330.047
+      }
+    },
+    "redis-always": {
+      "10": {
+        "jobs_per_sec_samples": [
+          2825.4,
+          2803.9,
+          2810.4
+        ],
+        "median_jobs_per_sec": 2810.4,
+        "median_p50_ms": 9764.863,
+        "median_p99_ms": 17661.951
+      },
+      "50": {
+        "jobs_per_sec_samples": [
+          15700.5,
+          15734.2,
+          15803.4
+        ],
+        "median_jobs_per_sec": 15734.2,
+        "median_p50_ms": 2455.551,
+        "median_p99_ms": 3184.639
+      },
+      "100": {
+        "jobs_per_sec_samples": [
+          23611.9,
+          24989.1,
+          24565.7
+        ],
+        "median_jobs_per_sec": 24565.7,
+        "median_p50_ms": 1878.015,
+        "median_p99_ms": 2049.023
+      },
+      "200": {
+        "jobs_per_sec_samples": [
+          32049.7,
+          32910.5,
+          31109.8
+        ],
+        "median_jobs_per_sec": 32049.7,
+        "median_p50_ms": 1630.207,
+        "median_p99_ms": 1725.439
+      }
+    },
+    "redis-everysec": {
+      "10": {
+        "jobs_per_sec_samples": [
+          38703.2,
+          39752.0,
+          39166.5
+        ],
+        "median_jobs_per_sec": 39166.5,
+        "median_p50_ms": 803.327,
+        "median_p99_ms": 1271.807
+      },
+      "50": {
+        "jobs_per_sec_samples": [
+          42315.0,
+          36851.8,
+          43663.9
+        ],
+        "median_jobs_per_sec": 42315.0,
+        "median_p50_ms": 768.511,
+        "median_p99_ms": 1177.599
+      },
+      "100": {
+        "jobs_per_sec_samples": [
+          42574.6,
+          42885.8,
+          43761.2
+        ],
+        "median_jobs_per_sec": 42885.8,
+        "median_p50_ms": 739.327,
+        "median_p99_ms": 1158.143
+      },
+      "200": {
+        "jobs_per_sec_samples": [
+          43636.4,
+          40890.3,
+          41243.8
+        ],
+        "median_jobs_per_sec": 41243.8,
+        "median_p50_ms": 778.239,
+        "median_p99_ms": 1208.319
+      }
+    }
+  },
+  "notes": "Three trials per mode and concurrency; rotated/reversed mode order; native Linux Docker bridge servers and host-network benchmark client; 128 MiB memory/no swap and two CPU quota per server. One queue, 50,000 jobs per concurrency, six filler bytes (~200 B JSON envelope), no warmup. Throughput excludes prefill, latency includes queue waiting. No unrelated containers active at launch. No compiler or regression suites run concurrently by this harness. Redis AOF rewrites and RDB saves disabled. No restart/durability verification in this benchmark. Hardware/OS caches not evicted. Not a maximum-throughput or long-run production characterization."
+}

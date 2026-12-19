@@ -833,3 +833,32 @@ queue waiting. Automatic redis-7.0.0 labels reflect kiqme's INFO compatibility
 version; pass an explicit --tag in future runs. This benchmark uses Rust
 Sidekiq-protocol workers and omits some Ruby metrics housekeeping. Keep the Ruby
 suite, command microbenchmarks and crash/capacity gates for their separate roles.
+
+## Matched Sidekiq benchmark versus Redis (December 19, 2026)
+
+The standard Sidekiq protocol benchmark now has a matched Docker runner,
+`ci/benchmark_sidekiq.py`. Three rotated/reversed passes compare memory and
+persistent kiqme with Redis 8.12.2 without persistence, AOF always and AOF
+everysec. All servers get 128 MiB/no swap/two CPU quota; the benchmark client is
+outside that budget. Every concurrency trial has 50,000 small jobs, one queue,
+no warmup, and 10/50/100/200 workers in that fixed order. All 60 trials completed
+with zero errors/timeouts and matching latency counts; final queues were empty.
+
+Median jobs/s at 200 workers: kiqme memory 67,087 versus Redis memory 42,940;
+kiqme redb 37,258 versus Redis AOF always 32,050 and everysec 41,244. Durable
+kiqme is 16% ahead at 200 workers, nearly tied at 100, behind at 50 and ahead at
+10. These are short worker-drain trials, excluding prefill; they do not establish
+maximum throughput, production-wide superiority or crash-survival guarantees.
+Job latency includes queue waiting/prefill aging and was higher for durable
+kiqme (p50/p99 2329/3330 ms versus Redis always 1630/1725 ms at 200 workers).
+
+[The report](sidekiq-redis-benchmark.md) and [complete results](sidekiq-redis-results.json)
+record all samples, settings, immutable image IDs, limits and commands. The
+source kiqme image is unchanged from the final-v2 startup run. Redis snapshots
+and automatic AOF rewrites were disabled; CONFIG values are verified. No other
+containers were running at launch, and builds/tests waited until completion.
+Host caches remain warm and payloads fit Redis RAM, so the separate 10 GiB
+capacity gate remains essential. Raw reports/logs/storage are in ignored
+`target/sidekiq-redis-matched-v2/`; the interrupted initial setup is excluded.
+Validation after the benchmark: cargo fmt --check, Clippy with warnings denied,
+all regular Rust tests and Python compilation passed. No server code changed.

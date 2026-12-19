@@ -61,6 +61,8 @@ the Ruby compatibility suite and separate SIGKILL/capacity verification. Compare
 Redis memory-only and persistence modes separately, with durability settings
 stated alongside results. A [50,000-job smoke in both storage modes](docs/sidekiq-benchmark-smoke.json)
 completed all four worker counts without errors; it is not an isolated baseline.
+The [matched Redis comparison](docs/sidekiq-redis-benchmark.md) repeats this workload
+with the same 128 MiB/no-swap/two-CPU limits across both servers and persistence policies.
 
 ## Supported command subset
 
