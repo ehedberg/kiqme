@@ -45,15 +45,8 @@ async fn run() -> io::Result<std::process::ExitCode> {
     tokio::pin!(server);
     let result = tokio::select! {
         biased;
-        signal = shutdown_signal() => {
+        signal = shutdown_signal(shutdown_seconds) => {
             signal?;
-            // Runtime teardown waits for blocking jobs even after task cancellation.
-            // Keep a process deadline through database close and log flushing.
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(shutdown_seconds.into()));
-                tracing::error!(event="shutdown_timeout", "forcing exit after shutdown deadline");
-                std::process::exit(1);
-            });
             tracing::info!(event="shutdown_started", shutdown_seconds, "draining kiqme");
             shutdown.cancel();
             server.await
@@ -72,20 +65,42 @@ async fn run() -> io::Result<std::process::ExitCode> {
     })
 }
 
+// The deadline covers blocked workers, database close and runtime teardown.
+fn enforce_deadline(seconds: u32) -> ! {
+    std::thread::sleep(Duration::from_secs(seconds.into()));
+    tracing::error!(
+        event = "shutdown_timeout",
+        "forcing exit after shutdown deadline"
+    );
+    std::process::exit(1);
+}
+
 #[cfg(unix)]
-async fn shutdown_signal() -> io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    tokio::select! {
-        _ = term.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
-    }
+async fn shutdown_signal(seconds: u32) -> io::Result<()> {
+    use signal_hook::{
+        consts::{SIGINT, SIGTERM},
+        iterator::Signals,
+    };
+
+    // Register before storage recovery. Neither signal delivery nor the deadline
+    // may depend on an available Tokio worker.
+    let mut signals = Signals::new([SIGINT, SIGTERM])?;
+    let (notify, received) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("kiqme-shutdown".into())
+        .spawn(move || {
+            if signals.forever().next().is_some() && notify.send(()).is_ok() {
+                enforce_deadline(seconds);
+            }
+        })?;
+    received.await.map_err(io::Error::other)
 }
 
 #[cfg(not(unix))]
-async fn shutdown_signal() -> io::Result<()> {
-    tokio::signal::ctrl_c().await
+async fn shutdown_signal(seconds: u32) -> io::Result<()> {
+    tokio::signal::ctrl_c().await?;
+    std::thread::spawn(move || enforce_deadline(seconds));
+    Ok(())
 }
 
 async fn run_server(
@@ -264,6 +279,51 @@ async fn run_server(
     drop(listener);
     tasks.close();
     tasks.wait().await;
+    store.drain_writer().await?;
     drop(store);
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn shutdown_deadline_survives_a_blocked_runtime() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Isolate the real process watchdog from the test harness.
+    const CHILD: &str = "KIQME_TEST_DEADLINE_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let start = std::time::Instant::now();
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "shutdown_deadline_survives_a_blocked_runtime"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1));
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        return;
+    }
+
+    // A one-byte duplex buffer cannot hold PONG, regardless of TCP tuning.
+    let (mut client, server) = tokio::io::duplex(1);
+    let task = tokio::spawn(kiqme::server::serve(
+        server,
+        Default::default(),
+        1,
+        Default::default(),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        client.write_all(b"*1\r\n$4\r\nPING\r\n").await.unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), b'+');
+    })
+    .await
+    .unwrap();
+    assert!(!task.is_finished());
+    tokio::select! {
+        biased;
+        _ = shutdown_signal(1) => panic!("unexpected early signal"),
+        _ = async {
+            signal_hook::low_level::raise(signal_hook::consts::SIGTERM).unwrap();
+            // Stall the sole Tokio thread so it cannot poll the signal future.
+            std::thread::sleep(Duration::from_secs(5));
+        } => panic!("shutdown deadline missed"),
+    }
 }

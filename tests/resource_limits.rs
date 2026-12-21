@@ -14,6 +14,45 @@ impl Drop for Server {
     }
 }
 
+impl Server {
+    fn wait_for_address(&mut self) -> String {
+        let stderr = self.0.stderr.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            while let Ok(1..) = reader.read_line(&mut line) {
+                if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line)
+                    && event["fields"]["event"] == "listening"
+                    && let Some(addr) = event["fields"]["address"].as_str()
+                {
+                    let _ = send.send(Ok((addr.to_owned(), reader.into_inner())));
+                    return;
+                }
+                if send.send(Err(std::mem::take(&mut line))).is_err() {
+                    return;
+                }
+            }
+        });
+        let start = std::time::Instant::now();
+        let mut logs = String::new();
+        loop {
+            let remaining = Duration::from_secs(10).saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                panic!("startup timed out: {logs}");
+            }
+            match receive.recv_timeout(remaining) {
+                Ok(Ok((addr, stderr))) => {
+                    self.0.stderr = Some(stderr);
+                    return addr;
+                }
+                Ok(Err(line)) => logs.push_str(&line),
+                Err(error) => panic!("server did not become ready ({error}): {logs}"),
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires loopback TCP sockets"]
 fn connection_limit_waits_and_releases_on_disconnect() {
@@ -39,14 +78,7 @@ fn connection_limit_waits_and_releases_on_disconnect() {
             .spawn()
             .unwrap(),
     );
-    let addr = BufReader::new(server.0.stderr.take().unwrap())
-        .lines()
-        .find_map(|line| {
-            let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-            (event["fields"]["event"] == "listening")
-                .then(|| event["fields"]["address"].as_str().unwrap().to_owned())
-        })
-        .expect("server never became ready");
+    let addr = server.wait_for_address();
     let mut first = TcpStream::connect(&addr).unwrap();
     first
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -101,14 +133,7 @@ mod shutdown {
                 .spawn()
                 .unwrap(),
         );
-        let address = BufReader::new(server.0.stderr.as_mut().unwrap())
-            .lines()
-            .find_map(|line| {
-                let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-                (event["fields"]["event"] == "listening")
-                    .then(|| event["fields"]["address"].as_str().unwrap().to_owned())
-            })
-            .unwrap();
+        let address = server.wait_for_address();
         (server, address)
     }
 
@@ -174,25 +199,5 @@ mod shutdown {
             assert!(logs.contains("shutdown_complete"));
             kiqme::store::Store::open(dir.path().join("live.redb")).unwrap();
         }
-    }
-
-    #[test]
-    #[ignore = "requires loopback TCP sockets"]
-    fn shutdown_deadline_bounds_a_stalled_reply() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut server, address) = start(dir.path(), "1");
-        let mut client = connect(&address);
-        // Leave a reply larger than the TCP buffers unread.
-        client
-            .write_all(b"*2\r\n$4\r\nECHO\r\n$8388608\r\n")
-            .unwrap();
-        client.write_all(&vec![b'x'; 8388608]).unwrap();
-        client.write_all(b"\r\n").unwrap();
-        let mut prefix = [0; 10];
-        client.read_exact(&mut prefix).unwrap();
-        assert_eq!(&prefix, b"$8388608\r\n");
-        let start = std::time::Instant::now();
-        assert_eq!(stop(&mut server, "-TERM").code(), Some(1));
-        assert!(start.elapsed() >= Duration::from_secs(1));
     }
 }

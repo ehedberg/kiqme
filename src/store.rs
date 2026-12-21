@@ -326,6 +326,16 @@ impl Store {
         self.0.persistence.is_some()
     }
 
+    /// Call after all producers have stopped. A disconnected BRPOP can drop
+    /// its receiver while the writer still owns the database. A FIFO no-op
+    /// replies only after that group has committed and released its Store.
+    pub async fn drain_writer(&self) -> io::Result<()> {
+        if let Some(writer) = self.0.writer.get() {
+            writer.submit(1, |_| Ok(())).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn submit<T: Send + 'static>(
         &self,
         bytes: usize,
@@ -754,6 +764,57 @@ mod group_commit_tests {
             .unwrap();
     }
     #[tokio::test]
+    async fn shutdown_waits_for_disconnected_pop_before_closing_storage() {
+        use tokio::io::AsyncWriteExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disconnect.redb");
+        let store = Store::open(&path).unwrap();
+        store
+            .with_commands(true, |c| Ok(c.execute(0, b"RPUSH", &[b"q", b"a"])))
+            .unwrap();
+        let (mut client, server) = tokio::io::duplex(1024);
+        let task = tokio::spawn(crate::server::serve(
+            server,
+            Default::default(),
+            1,
+            store.clone(),
+        ));
+        let (waiting, resume) = pause(&store);
+        client
+            .write_all(b"*3\r\n$5\r\nBRPOP\r\n$1\r\nq\r\n$1\r\n0\r\n")
+            .await
+            .unwrap();
+        ready(waiting).await;
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let drain = async move {
+            store.drain_writer().await.unwrap();
+            drop(store);
+        };
+        tokio::pin!(drain);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut drain)
+                .await
+                .is_err()
+        );
+        resume.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), drain)
+            .await
+            .unwrap();
+        let reopened = Store::open(path).unwrap();
+        assert!(matches!(
+            reopened
+                .with_commands(false, |c| Ok(c.execute(0, b"LLEN", &[b"q"])))
+                .unwrap(),
+            Integer(0)
+        ));
+    }
+
+    #[tokio::test]
     async fn shutdown_delivers_in_flight_exec_and_pop_after_commit() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = tempfile::tempdir().unwrap();
@@ -761,8 +822,8 @@ mod group_commit_tests {
         let cases: &[(&[u8], &[u8])] = &[
             (b"*1\r\n$5\r\nMULTI\r\n*3\r\n$5\r\nRPUSH\r\n$1\r\nq\r\n$1\r\na\r\n*1\r\n$4\r\nEXEC\r\n",
              b"+OK\r\n+QUEUED\r\n*1\r\n:1\r\n"),
-            (b"*3\r\n$5\r\nBRPOP\r\n$1\r\nq\r\n$1\r\n0\r\n",
-             b"*2\r\n$1\r\nq\r\n$1\r\na\r\n"),
+            (b"*3\r\n$5\r\nBRPOP\r\n$1\r\nq\r\n$1\r\n0\r\n*2\r\n$4\r\nINCR\r\n$1\r\nx\r\n",
+             b"*2\r\n$1\r\nq\r\n$1\r\na\r\n:1\r\n"),
         ];
         for (wire, expected) in cases {
             let (mut client, server) = tokio::io::duplex(1024);

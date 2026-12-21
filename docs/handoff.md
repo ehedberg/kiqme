@@ -16,8 +16,11 @@ See [configuration](../README.md#configuration) for precedence and naming.
 and a 30-second default process deadline. A shared cancellation token stops
 admission and idle waits. Track new server tasks in the task tracker and await
 started blocking operations before returning. Cancel BRPOP only between pop
-attempts so a committed removal can still deliver its reply. A watchdog thread
-bounds shutdown even if Tokio teardown waits on blocking work. Run
+attempts so a committed removal can still deliver its reply. After producers
+stop, wait for the writer barrier before dropping storage. A pop may still be
+committing after its client disconnects. On Unix the signal thread starts the
+deadline independently of Tokio. The blocked-runtime test uses a one-byte
+duplex buffer in a subprocess to force a stalled reply. Run
 `cargo test --all-targets -- --ignored` for the process and loopback checks.
 
 ## On-demand snapshots

@@ -354,10 +354,14 @@ Send SIGTERM or SIGINT on Unix, or press Ctrl-C. The server stops accepting
 connections and snapshot requests, closes idle connections and wakes clients
 waiting on empty BRPOP queues. It finishes submitted pops, complete commands
 already buffered for execution, active commits, replies and any running snapshot.
-A MULTI without EXEC is discarded. Stop producers and workers first if you need
+After a successful BRPOP, the server processes buffered commands in order.
+If shutdown cancels a waiting BRPOP, the connection closes and later commands
+in that pipeline are discarded. A MULTI without EXEC is also discarded.
+Stop producers and workers first if you need
 to avoid disconnects during deployment.
 
-The default deadline is 30 seconds. Set `--shutdown-timeout SECONDS` to a
+On Unix a dedicated signal thread starts the deadline even when all runtime
+workers are busy. The default deadline is 30 seconds. Set `--shutdown-timeout SECONDS` to a
 positive integer and allow longer than this in the service manager. The server
 logs `shutdown_started`, closes storage after draining, logs `shutdown_complete`
 and flushes buffered logs on normal exit. If the deadline expires, the process

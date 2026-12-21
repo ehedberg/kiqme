@@ -386,9 +386,8 @@ pub async fn serve_until_shutdown(
                             reply.encode(state.protocol, &mut output)?;
                         }
                         input.advance(req.consumed);
-                        if shutdown.is_cancelled() {
-                            return stream.write_all(&output).await;
-                        }
+                        // A completed pop preserves pipeline order even during drain.
+                        // The outer read boundary prevents taking any more input.
                         input.extend_from_slice(&pending);
                         continue;
                     }
