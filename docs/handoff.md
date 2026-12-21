@@ -8,11 +8,11 @@ cross-field rules after applying environment and CLI overrides. Keep TOML
 source lines out of errors because they may contain passwords.
 Keep startup validation shared with `--check-config` and `--print-config`.
 Redact secrets before serializing the effective configuration.
-See [configuration](../README.md#configuration) for precedence and naming.
+See [configuration](operations.md#configuration) for precedence and naming.
 
 ## Graceful shutdown
 
-[Shutdown behavior](../README.md#graceful-shutdown) covers SIGTERM/SIGINT
+[Shutdown behavior](operations.md#graceful-shutdown) covers SIGTERM/SIGINT
 and a 30-second default process deadline. A shared cancellation token stops
 admission and idle waits. Track new server tasks in the task tracker and await
 started blocking operations before returning. Cancel BRPOP only between pop
@@ -26,7 +26,7 @@ duplex buffer in a subprocess to force a stalled reply. Run
 ## On-demand snapshots
 
 Persistent Unix servers can opt into `--snapshot-dir DIR` and take an online
-backup with SIGUSR1. See [restore instructions](../README.md#on-demand-backups)
+backup with SIGUSR1. See [restore instructions](operations.md#on-demand-backups)
 and [storage design](storage.md). Include any future persistent tables in
 `Persistence::snapshot`. Scheduling and retention remain external.
 
@@ -48,7 +48,7 @@ processed-stat flushing and registration cleanup. Full Redis behavior and reliab
 result. Optional redb-backed durability is now implemented with `--data PATH`;
 see [the storage design](storage.md) and the persistence milestone below.
 
-The [README](../README.md) lists the implemented command subset. The initial
+The [command reference](commands.md) lists the implemented command subset. The initial
 checkout was on main with no commits at this checkpoint. A fresh clone
 cannot recover untracked files. Check the current working tree before
 assuming anything is missing.
