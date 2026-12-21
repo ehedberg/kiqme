@@ -344,7 +344,7 @@ fn data_flag_recovers_after_sigkill_of_the_real_server() {
         let mut server = Server(
             Command::new(env!("CARGO_BIN_EXE_kiqme"))
                 .args(["--bind", "127.0.0.1:0", "--log-format", "json", "--data"])
-                .env("RUST_LOG", "info")
+                .env("KIQME_LOG_FILTER", "info")
                 .arg(path)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())

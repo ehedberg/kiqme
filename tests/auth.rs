@@ -172,7 +172,7 @@ fn invalid_environment_password_fails_before_starting_server() {
     use std::os::unix::ffi::OsStringExt;
     let secret = std::ffi::OsString::from_vec(b"private-password-\xff".to_vec());
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_kiqme"))
-        .env("KIQME_PASSWORD", secret)
+        .env("KIQME_REQUIREPASS", secret)
         .output()
         .unwrap();
     assert!(!output.status.success());

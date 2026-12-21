@@ -78,7 +78,7 @@ class Server:
         if path is not None:
             command.extend(["--data", str(path)])
         self.process = subprocess.Popen(
-            command, env={**os.environ, "RUST_LOG": "info"},
+            command, env={**os.environ, "KIQME_LOG_FILTER": "info"},
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         try:

@@ -1,0 +1,59 @@
+# Copy to kiqme.toml and run kiqme --config kiqme.toml.
+# Uncomment only the settings you want to change. Values shown are defaults
+# unless marked as examples. Environment variables and CLI flags override this file.
+
+# Network and request limits
+
+# Address and port for Redis clients.
+# bind = "127.0.0.1:6380"
+
+# Maximum number of simultaneous client connections.
+# max_connections = 128
+
+# Maximum size of one RESP request in bytes (64 MiB).
+# max_frame = 67108864
+
+# Maximum number of arguments per request, including the command name.
+# max_args = 65536
+
+# Authentication
+
+# Client password. Unset by default, so authentication is disabled.
+# Example only. Use KIQME_REQUIREPASS to keep the password out of this file.
+# requirepass = "replace-with-a-secret"
+
+# Username accepted by AUTH. A custom username requires a nonempty password.
+# username = "default"
+
+# Storage
+
+# Path to the redb database file. Unset by default, so data stays in memory.
+# Example for persistent storage.
+# data = "./kiqme.redb"
+
+# Persistent database page cache size in bytes (16 MiB).
+# cache_bytes = 16777216
+
+# Directory for backups requested with SIGUSR1. Disabled by default.
+# Unix only. This example requires data to be set.
+# snapshot_dir = "./backups"
+
+# Metrics and logging
+
+# Address for the Prometheus HTTP listener. Disabled by default.
+# Example for local access.
+# metrics_bind = "127.0.0.1:9121"
+
+# Log output format, either "text" or "json".
+# log_format = "text"
+
+# Log level or tracing filter, such as "info,kiqme=debug".
+# log_filter = "info"
+
+# Threshold in milliseconds for slow operation metrics and logs. Zero disables both.
+# slow_operation_ms = 100
+
+# Shutdown
+
+# Seconds allowed for graceful shutdown before forced exit. Must be positive.
+# shutdown_timeout = 30

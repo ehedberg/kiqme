@@ -11,10 +11,12 @@ bytes = "1.12.2"
 libc = "0.2"
 prometheus = "0.14"
 redb = "5.0.1"
+serde = { version = "1.0.230", features = ["derive"] }
 subtle = "2.6.1"
 tempfile = "3"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+toml = "1.2.3"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

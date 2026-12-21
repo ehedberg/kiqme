@@ -25,6 +25,63 @@ verification. See [startup measurements and cache tuning](docs/startup-benchmark
 list data through SIGKILL, recovery and a checked drain using a bounded profile.
 See [storage design, format and limits](docs/storage.md). Authentication is opt-in; see below.
 
+## Configuration
+
+Each setting uses the first available value in this order.
+**Command line > environment > TOML file > built-in default.**
+Select a file with `--config PATH` or `KIQME_CONFIG`. The flag wins if both
+are set. Without either, kiqme skips file loading. Relative paths resolve
+from the process working directory. Unreadable files, unknown keys and
+incorrect TOML types prevent startup.
+
+Copy [kiqme.toml.example](kiqme.toml.example) for a complete list of settings
+and defaults, or save this shorter example as `kiqme.toml`.
+
+```toml
+bind = "127.0.0.1:6380"
+data = "./kiqme.redb"
+max_connections = 64
+log_format = "json"
+shutdown_timeout = 20
+```
+
+`KIQME_MAX_CONNECTIONS=96 cargo run -- --config kiqme.toml --max-connections 128`
+uses 128 connections and keeps the other file settings.
+
+Validate the effective settings or inspect them as TOML without starting the server.
+
+```sh
+kiqme --config kiqme.toml --check-config
+kiqme --config kiqme.toml --print-config
+```
+
+Both commands apply overrides and return a nonzero exit status on invalid
+settings. They skip DNS lookups, port binding and storage access. Use
+`--check-config` for a short success message. With `--print-config` (alone
+or with both flags), stdout contains only TOML. Unset options are omitted
+and a nonempty password appears as `"[REDACTED]"`. Restore the password
+before using that output as a configuration file.
+
+Run `kiqme --help` for all flags and environment names. Every server flag
+has a top-level TOML key with underscores in place of hyphens. For example,
+`--slow-operation-ms` maps to `slow_operation_ms` and `KIQME_SLOW_OPERATION_MS`.
+Use integers for counts, byte sizes and durations, and quoted strings for
+everything else. Environment names always use the uppercase TOML key prefixed with
+`KIQME_`.
+
+| Flag | Environment | TOML |
+| --- | --- | --- |
+| `--requirepass` | `KIQME_REQUIREPASS` | `requirepass` |
+| `--log-filter` | `KIQME_LOG_FILTER` | `log_filter` |
+
+When upgrading, rename `KIQME_PASSWORD` to `KIQME_REQUIREPASS` and `RUST_LOG`
+to `KIQME_LOG_FILTER` before restarting. The old names are ignored. If the old
+password variable was your only authentication setting, the server will start
+without authentication until you rename it.
+
+Protect files containing passwords and keep them out of version control.
+An empty password disables authentication for the default user.
+
 ## On-demand backups
 
 On Unix, start a persistent server with a nonempty snapshot path. After the server
@@ -274,7 +331,7 @@ measurements are not an end-to-end client latency histogram; execution in a grou
 can precede its shared commit, and phases can overlap across requests.
 
 Logs go to stderr. `--log-format text` is the default; `json` emits one structured
-JSON event per line. `RUST_LOG` controls levels (default `info`). Startup events
+JSON event per line. `KIQME_LOG_FILTER` controls levels (default `info`). Startup events
 include version, storage mode, bind address, limits and startup/recovery duration.
 Storage failures are errors; routine disconnect/protocol diagnostics are debug
 level. Repeated expiry failures are logged once until recovery.
@@ -408,7 +465,7 @@ The capture is ignored by Git and isn't needed to build or test.
 
 ## Authentication
 
-Authentication is opt-in. Set `KIQME_PASSWORD` in the server environment or pass
+Authentication is opt-in. Set `KIQME_REQUIREPASS` in the server environment or pass
 `--requirepass PASSWORD` (overrides the environment). Invalid UTF-8 passwords
 are rejected at startup without logging the value. An empty password disables
 authentication, as with Redis requirepass. By default the username is `default`;

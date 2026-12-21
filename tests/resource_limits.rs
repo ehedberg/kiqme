@@ -20,7 +20,7 @@ fn connection_limit_waits_and_releases_on_disconnect() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_kiqme"))
-            .env("RUST_LOG", "info")
+            .env("KIQME_LOG_FILTER", "info")
             .args([
                 "--log-format",
                 "json",
@@ -81,8 +81,8 @@ mod shutdown {
     fn start(dir: &std::path::Path, seconds: &str) -> (Server, String) {
         let mut server = Server(
             Command::new(env!("CARGO_BIN_EXE_kiqme"))
-                .env("RUST_LOG", "info")
-                .env_remove("KIQME_PASSWORD")
+                .env("KIQME_LOG_FILTER", "info")
+                .env_remove("KIQME_REQUIREPASS")
                 .args([
                     "--bind",
                     "127.0.0.1:0",

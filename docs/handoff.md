@@ -1,5 +1,15 @@
 # kiqme project handoff
 
+## Startup configuration
+
+Add server settings to the `settings!` declaration in `src/config.rs`. It
+defines the Serde TOML schema, defaults, CLI parsing and help. Validate
+cross-field rules after applying environment and CLI overrides. Keep TOML
+source lines out of errors because they may contain passwords.
+Keep startup validation shared with `--check-config` and `--print-config`.
+Redact secrets before serializing the effective configuration.
+See [configuration](../README.md#configuration) for precedence and naming.
+
 ## Graceful shutdown
 
 [Shutdown behavior](../README.md#graceful-shutdown) covers SIGTERM/SIGINT
@@ -882,7 +892,7 @@ all regular Rust tests and Python compilation passed. No server code changed.
 
 INFO and an optional Prometheus HTTP listener now share per-store instrumentation
 in `src/telemetry.rs`. Enable HTTP with `--metrics-bind HOST:PORT`; it exposes
-`GET /metrics`. `--log-format text|json` selects stderr formatting; `RUST_LOG`
+`GET /metrics`. `--log-format text|json` selects stderr formatting; `KIQME_LOG_FILTER`
 controls filtering. The executable uses a bounded nonblocking tracing writer.
 `--slow-operation-ms` defaults to 100 and zero disables detection. Slow events
 are limited to one per second per store with suppression/drop counters.
@@ -981,7 +991,7 @@ the Apple-specific native calls have not been run in this environment.
 ## Authentication milestone
 
 Startup credentials now support Redis password-only AUTH, username/password AUTH
-and HELLO AUTH with RESP2/3. Configure `--requirepass` or `KIQME_PASSWORD`; optional
+and HELLO AUTH with RESP2/3. Configure `--requirepass` or `KIQME_REQUIREPASS`; optional
 `--username` replaces the default user. One static user has full access; ACL rules,
 multiple users, runtime rotation and TLS remain unsupported. Authentication state
 lives on the connection and gates transaction control and the separate BRPOP path

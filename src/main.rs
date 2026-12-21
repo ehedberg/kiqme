@@ -1,3 +1,5 @@
+mod config;
+use config::Config;
 use kiqme::{
     resp::Limits,
     server::{Authentication, serve_until_shutdown},
@@ -18,137 +20,26 @@ async fn main() -> std::process::ExitCode {
     }
 }
 async fn run() -> io::Result<std::process::ExitCode> {
-    let mut limits = Limits::default();
-    let mut data = None;
-    #[cfg(unix)]
-    let mut snapshot_dir: Option<std::path::PathBuf> = None;
-    let mut password = env::var_os("KIQME_PASSWORD");
-    let mut username = "default".to_string();
-    let mut metrics_addr = None;
-    let mut log_format = "text".to_string();
-    let mut shutdown_seconds = 30u32;
-    let mut slow_ms = 100;
-    let mut cache_bytes = kiqme::store::Store::DEFAULT_CACHE_BYTES;
-    let mut max_connections = 128;
-    let mut addr = "127.0.0.1:6380".to_string();
-    let mut args = env::args().skip(1);
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid arguments, try --help");
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "-V" | "--version" => {
-                println!("kiqme {}", env!("CARGO_PKG_VERSION"));
-                return Ok(std::process::ExitCode::SUCCESS);
-            }
-            "-h" | "--help" => {
-                let snapshot = if cfg!(unix) {
-                    " [--snapshot-dir DIR]"
-                } else {
-                    ""
-                };
-                println!(
-                    "Usage: kiqme [--bind HOST:PORT] [--requirepass PASSWORD] [--username USER] [--max-frame BYTES] [--max-args COUNT] [--data PATH{snapshot}] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS] [--shutdown-timeout SECONDS]"
-                );
-                return Ok(std::process::ExitCode::SUCCESS);
-            }
-            "--requirepass" => password = Some(args.next().ok_or_else(invalid)?.into()),
-            "--username" => username = args.next().ok_or_else(invalid)?,
-            "--metrics-bind" => metrics_addr = Some(args.next().ok_or_else(invalid)?),
-            "--log-format" => {
-                log_format = args.next().ok_or_else(invalid)?;
-                if !matches!(log_format.as_str(), "text" | "json") {
-                    return Err(invalid());
-                }
-            }
-            "--shutdown-timeout" => {
-                shutdown_seconds = args
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .filter(|&n| n > 0)
-                    .ok_or_else(invalid)?;
-            }
-            "--slow-operation-ms" => {
-                slow_ms = args
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .ok_or_else(invalid)?
-            }
-            #[cfg(unix)]
-            "--snapshot-dir" => {
-                snapshot_dir = Some(
-                    args.next()
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(invalid)?
-                        .into(),
-                )
-            }
-            "--data" => data = Some(args.next().ok_or_else(invalid)?),
-            "--bind" => addr = args.next().ok_or_else(invalid)?,
-            "--max-frame" | "--max-args" | "--cache-bytes" | "--max-connections" => {
-                let n = args
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .filter(|&n| n > 0)
-                    .ok_or_else(invalid)?;
-                match arg.as_str() {
-                    "--max-frame" => limits.frame_bytes = n,
-                    "--max-args" => limits.arguments = n,
-                    "--cache-bytes" => cache_bytes = n,
-                    "--max-connections" => max_connections = n,
-                    _ => unreachable!(),
-                }
-            }
-            _ => return Err(invalid()),
-        }
-    }
-    let password = password
-        .map(|value| {
-            value.into_string().map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "authentication password must be valid UTF-8",
-                )
-            })
-        })
-        .transpose()?;
+    let Some((config, filter)) = Config::load(env::args().skip(1), |key| env::var_os(key))? else {
+        return Ok(std::process::ExitCode::SUCCESS);
+    };
+    let shutdown_seconds = config.shutdown_timeout;
     let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .buffered_lines_limit(1024)
         .lossy(true)
         .finish(io::stderr());
     let dropped_logs = writer.error_counter();
     let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
+        .with_env_filter(filter)
         .with_writer(writer)
         .with_ansi(false);
-    if log_format == "json" {
+    if config.log_format == "json" {
         subscriber.json().try_init()
     } else {
         subscriber.try_init()
     }
     .map_err(io::Error::other)?;
     let _guard = guard;
-    if username.is_empty()
-        || (username != "default" && password.as_ref().is_none_or(String::is_empty))
-    {
-        return Err(invalid());
-    }
-    let auth = Arc::new(match password.filter(|p| !p.is_empty()) {
-        Some(password) => Authentication::new(username.into_bytes(), password.into_bytes()),
-        None => Authentication::default(),
-    });
-    let config = ServerConfig {
-        auth,
-        limits,
-        data,
-        #[cfg(unix)]
-        snapshot_dir,
-        cache_bytes,
-        max_connections,
-        addr,
-        metrics_addr,
-        slow_ms,
-    };
     let shutdown = CancellationToken::new();
     let server = run_server(config, shutdown.clone(), dropped_logs);
     tokio::pin!(server);
@@ -197,42 +88,38 @@ async fn shutdown_signal() -> io::Result<()> {
     tokio::signal::ctrl_c().await
 }
 
-struct ServerConfig {
-    auth: Arc<Authentication>,
-    limits: Limits,
-    data: Option<String>,
-    #[cfg(unix)]
-    snapshot_dir: Option<std::path::PathBuf>,
-    cache_bytes: usize,
-    max_connections: usize,
-    addr: String,
-    metrics_addr: Option<String>,
-    slow_ms: u64,
-}
 async fn run_server(
-    config: ServerConfig,
+    config: Config,
     shutdown: CancellationToken,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
 ) -> io::Result<()> {
-    let ServerConfig {
-        auth,
-        limits,
+    let Config {
+        requirepass: password,
+        username,
+        max_frame: frame_bytes,
+        max_args: arguments,
         data,
         #[cfg(unix)]
         snapshot_dir,
         cache_bytes,
         max_connections,
-        addr,
-        metrics_addr,
-        slow_ms,
+        bind: addr,
+        metrics_bind: metrics_addr,
+        slow_operation_ms: slow_ms,
+        ..
     } = config;
+    let limits = Limits {
+        frame_bytes,
+        arguments,
+    };
+    let auth = Arc::new(match password.filter(|p| !p.is_empty()) {
+        Some(password) => Authentication::new(username.into_bytes(), password.into_bytes()),
+        None => Authentication::default(),
+    });
     // Subscribe before recovery so a request during integrity checks stays pending.
     #[cfg(unix)]
     let snapshots = if let Some(dir) = snapshot_dir {
         use tokio::signal::unix::{SignalKind, signal};
-        if data.is_none() {
-            return Err(io::Error::other("--snapshot-dir requires --data"));
-        }
         let requests = signal(SignalKind::user_defined1())?;
         std::fs::create_dir_all(&dir)?;
         Some((dir, requests))
