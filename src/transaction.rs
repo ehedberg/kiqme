@@ -39,6 +39,7 @@ pub(crate) fn valid_arity(cmd: &[u8], args: &[&[u8]]) -> Option<bool> {
     Some(match cmd {
         b"MULTI" | b"EXEC" | b"DISCARD" | b"FLUSHDB" => n == 1,
         b"HELLO" | b"INFO" => n >= 1,
+        b"AUTH" => n == 2 || n == 3,
         b"PING" => n == 1 || n == 2,
         b"ECHO" | b"SELECT" | b"TYPE" | b"TTL" | b"PTTL" | b"PERSIST" | b"GET" | b"INCR"
         | b"SMEMBERS" | b"SCARD" | b"LLEN" | b"LPOP" | b"RPOP" | b"ZCARD" => n == 2,

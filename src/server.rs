@@ -14,16 +14,46 @@ fn dispatch<'a>(
     id: i64,
     store: &Commands<'_>,
     db: &mut usize,
+    auth: &Authentication,
+    authenticated: &mut bool,
 ) -> Reply<'a> {
     match args[0].to_ascii_uppercase().as_slice() {
         b"HELLO" => {
-            *protocol = match &args[1..] {
-                [] => *protocol,
-                [b"2"] => Protocol::V2,
-                [b"3"] => Protocol::V3,
-                [_] => return Error("NOPROTO unsupported protocol version"),
-                _ => return Error("ERR unsupported HELLO options"),
+            let next = match args.get(1) {
+                None => *protocol,
+                Some(&b"2") => Protocol::V2,
+                Some(&b"3") => Protocol::V3,
+                _ => return Error("NOPROTO unsupported protocol version"),
             };
+            let mut credentials = None;
+            let mut i = 2;
+            while i < args.len() {
+                if args[i].eq_ignore_ascii_case(b"AUTH") && i + 2 < args.len() {
+                    credentials = Some((args[i + 1], args[i + 2]));
+                    i += 3;
+                } else if args[i].eq_ignore_ascii_case(b"SETNAME") && i + 1 < args.len() {
+                    if args[i + 1].iter().any(|b| *b <= b' ' || *b >= 127) {
+                        return Error(
+                            "ERR Client names cannot contain spaces, newlines or special characters.",
+                        );
+                    }
+                    i += 2;
+                } else {
+                    return Error("ERR syntax error in HELLO option");
+                }
+            }
+            if let Some((user, password)) = credentials {
+                if !auth.accepts(user, password) {
+                    return Error(WRONGPASS);
+                }
+                *authenticated = true;
+            }
+            if !*authenticated {
+                return Error(
+                    "NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time",
+                );
+            }
+            *protocol = next;
             Map(vec![
                 (Bulk(b"server"), Bulk(b"kiqme")),
                 (Bulk(b"version"), Bulk(env!("CARGO_PKG_VERSION").as_bytes())),
@@ -36,6 +66,26 @@ fn dispatch<'a>(
                 (Bulk(b"role"), Bulk(b"master")),
                 (Bulk(b"modules"), Array(vec![])),
             ])
+        }
+        b"AUTH" => {
+            let (user, password) = match &args[1..] {
+                [password] => {
+                    if auth.password.is_none() {
+                        return Error(
+                            "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?",
+                        );
+                    }
+                    (&b"default"[..], *password)
+                }
+                [user, password] => (*user, *password),
+                _ => return Error("ERR wrong number of arguments for 'auth' command"),
+            };
+            if auth.accepts(user, password) {
+                *authenticated = true;
+                Simple("OK")
+            } else {
+                Error(WRONGPASS)
+            }
         }
         b"PING" if args.len() == 1 => Simple("PONG"),
         b"PING" | b"ECHO" if args.len() == 2 => Bulk(args[1]),
@@ -55,9 +105,45 @@ fn dispatch<'a>(
     }
 }
 
+const WRONGPASS: &str = "WRONGPASS invalid username-password pair or user is disabled.";
+
+/// Immutable startup credentials. The configured user has access to all commands and keys.
+/// Deliberately does not implement Debug to avoid exposing secrets in diagnostics.
+#[derive(Clone)]
+pub struct Authentication {
+    username: Vec<u8>,
+    password: Option<Vec<u8>>,
+}
+impl Default for Authentication {
+    fn default() -> Self {
+        Self {
+            username: b"default".to_vec(),
+            password: None,
+        }
+    }
+}
+impl Authentication {
+    pub fn new(username: impl Into<Vec<u8>>, password: impl Into<Vec<u8>>) -> Self {
+        Self {
+            username: username.into(),
+            password: Some(password.into()),
+        }
+    }
+    fn accepts(&self, username: &[u8], password: &[u8]) -> bool {
+        use subtle::ConstantTimeEq;
+        username == self.username
+            && self
+                .password
+                .as_ref()
+                .is_none_or(|expected| bool::from(expected.as_slice().ct_eq(password)))
+    }
+}
+
 #[derive(Default)]
 struct ConnectionState {
     db: usize,
+    auth: std::sync::Arc<Authentication>,
+    authenticated: bool,
     protocol: Protocol,
     transaction: Option<Transaction>,
 }
@@ -91,7 +177,17 @@ impl ConnectionState {
         store: &Commands<'_>,
     ) -> io::Result<Vec<u8>> {
         store.begin_command();
+        let mut denied = Vec::new();
+        if !self.authenticated
+            && !args[0].eq_ignore_ascii_case(b"AUTH")
+            && !args[0].eq_ignore_ascii_case(b"HELLO")
+        {
+            Error("NOAUTH Authentication required.").encode(self.protocol, &mut denied)?;
+            return Ok(denied);
+        }
         let Self {
+            auth,
+            authenticated,
             db,
             protocol,
             transaction,
@@ -140,7 +236,8 @@ impl ConnectionState {
                             );
                             for args in &tx.commands {
                                 let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                                let reply = dispatch(&args, protocol, id, store, db);
+                                let reply =
+                                    dispatch(&args, protocol, id, store, db, auth, authenticated);
                                 if reply.is_error() {
                                     store.metrics().error_replies.inc();
                                 }
@@ -186,7 +283,8 @@ impl ConnectionState {
             return Ok(output);
         }
 
-        dispatch(args, protocol, id, store, db).encode(*protocol, &mut output)?;
+        dispatch(args, protocol, id, store, db, auth, authenticated)
+            .encode(*protocol, &mut output)?;
         Ok(output)
     }
 }
@@ -197,12 +295,33 @@ pub async fn serve(
     id: i64,
     store: Store,
 ) -> io::Result<()> {
+    serve_with_auth(
+        stream,
+        limits,
+        id,
+        store,
+        std::sync::Arc::new(Authentication::default()),
+    )
+    .await
+}
+
+pub async fn serve_with_auth(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    limits: Limits,
+    id: i64,
+    store: Store,
+    auth: std::sync::Arc<Authentication>,
+) -> io::Result<()> {
     let _connection = store.connection();
     let mut stream = crate::telemetry::Metered {
         inner: stream,
         metrics: store.metrics(),
     };
-    let mut state = ConnectionState::default();
+    let mut state = ConnectionState {
+        authenticated: auth.password.is_none(),
+        auth,
+        ..ConnectionState::default()
+    };
     let mut decoder = Decoder::default();
     let mut input = BytesMut::with_capacity(8192);
     let mut output = Vec::new();
@@ -216,7 +335,10 @@ pub async fn serve(
         loop {
             match decoder.decode(&input, limits) {
                 Ok(Some(req)) => {
-                    if req.args[0].eq_ignore_ascii_case(b"BRPOP") && state.transaction.is_none() {
+                    if req.args[0].eq_ignore_ascii_case(b"BRPOP")
+                        && state.transaction.is_none()
+                        && state.authenticated
+                    {
                         stream.write_all(&output).await?;
                         output.clear();
                         let mut pending = BytesMut::new();

@@ -23,7 +23,7 @@ temporary read windows, discarded after open, to accelerate full integrity
 verification. See [startup measurements and cache tuning](docs/startup-benchmark.md).
 [The 128 MiB container capacity test](docs/memory-capacity.md) verifies acknowledged
 list data through SIGKILL, recovery and a checked drain using a bounded profile.
-See [storage design, format and limits](docs/storage.md). There is no authentication.
+See [storage design, format and limits](docs/storage.md). Authentication is opt-in; see below.
 
 ## Regular throughput benchmarks
 
@@ -68,7 +68,7 @@ with the same 128 MiB/no-swap/two-CPU limits across both servers and persistence
 
 ## Supported command subset
 
-- Connection and database commands: HELLO 2/3, CLIENT SETINFO, PING, ECHO,
+- Connection and database commands: AUTH (password or username/password), HELLO 2/3 (AUTH and SETNAME options), CLIENT SETINFO, PING, ECHO,
   SELECT (0–15), FLUSHDB, INFO (supported sections: Server, Clients, Memory,
   Persistence, Stats, Replication, Keyspace; DEFAULT/ALL/EVERYTHING select
   these sections, and unknown sections return no fields).
@@ -360,3 +360,29 @@ cargo run --example commands < sidekiq-commands.log
 ```
 
 The capture is ignored by Git and isn't needed to build or test.
+
+## Authentication
+
+Authentication is opt-in. Set `KIQME_PASSWORD` in the server environment or pass
+`--requirepass PASSWORD` (overrides the environment). Invalid UTF-8 passwords
+are rejected at startup without logging the value. An empty password disables
+authentication, as with Redis requirepass. By default the username is `default`;
+`--username worker` selects a single named user instead and requires a nonempty
+password. That user has full access to all supported commands and databases.
+Multiple users, ACL rules, ACL commands and runtime credential rotation are not
+implemented. Restart the server to change credentials; credentials are not stored
+in the data file.
+
+Clients can use `AUTH password` for the default user, `AUTH username password`,
+or `HELLO 3 AUTH username password`. Unauthenticated commands return NOAUTH;
+invalid credentials return WRONGPASS. HELLO SETNAME validates and acknowledges
+the name without retaining it. Authentication is per connection, including for
+blocking commands and transactions. Failed authentication preserves an existing
+login and failed HELLO leaves the protocol unchanged.
+
+For Sidekiq, set `REDIS_URL=redis://default:secret@127.0.0.1:6380/0` in the client
+environment (use the configured username for a named user). Prefer the server
+environment variable over a command-line password to avoid process-list exposure.
+Passwords are sent in plaintext over TCP; kiqme does not implement TLS. Use a
+trusted network or a TLS proxy. The separate Prometheus listener remains
+unauthenticated.

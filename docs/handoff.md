@@ -56,7 +56,7 @@ and accepts a REDIS_URL override. Use a
 **disposable kiqme process**: it operates on the global schedule set and
 flushes the shared script cache. It also invokes dead-set trimming and queue
 cleanup through Sidekiq's API, resetting the process-cleanup throttle for
-repeatable runs. There is no authentication or persistence.
+repeatable runs. Authentication and persistence are opt-in; the baseline above enables neither.
 
 If Ruby cannot find the gems, the local rbenv Ruby 4.0.7 installation
 had the dependencies. Try `RBENV_VERSION=4.0.7 rbenv exec ruby -I../sidekiq/lib examples/sidekiq_smoke.rb`.
@@ -959,3 +959,30 @@ updates, recovery initialization and rollback. Both Ruby API and real worker
 smokes pass against disposable memory and persistent servers; executable JSON and
 HTTP checks also pass. Native allocator/RSS validation was performed on Linux;
 the Apple-specific native calls have not been run in this environment.
+
+
+## Authentication milestone
+
+Startup credentials now support Redis password-only AUTH, username/password AUTH
+and HELLO AUTH with RESP2/3. Configure `--requirepass` or `KIQME_PASSWORD`; optional
+`--username` replaces the default user. One static user has full access; ACL rules,
+multiple users, runtime rotation and TLS remain unsupported. Authentication state
+lives on the connection and gates transaction control and the separate BRPOP path
+as well as ordinary commands, including persistent writer batches. Password
+comparison uses the subtle library; authentication configuration omits Debug.
+HELLO parses options before applying authentication/protocol changes and accepts
+SETNAME without retaining the validated name. Credentials stay out of telemetry
+and persistence. See README for deployment and client configuration.
+
+Validation: fmt, Clippy with warnings denied, all-target Rust tests, separate
+connection-limit and SIGKILL loopback tests, and the Ruby Sidekiq smoke against a
+password-protected server passed. Permanent auth tests cover both storage modes,
+binary passwords, connection isolation, NOAUTH on blocking/transaction commands,
+failed reauthentication, named users and HELLO RESP3 login.
+
+Review follow-up: invalid UTF-8 environment credentials now fail startup instead
+of disabling authentication; an explicit CLI password still overrides the
+environment. A process-level Unix regression checks failure and secret-free
+output. Pipeline tests now use fresh protected connections for successful and
+failed AUTH/PING in both storage modes. Named-user and open-server tests assert
+configuration-specific replies.

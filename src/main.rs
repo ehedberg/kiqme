@@ -1,4 +1,7 @@
-use kiqme::{resp::Limits, server::serve};
+use kiqme::{
+    resp::Limits,
+    server::{Authentication, serve_with_auth},
+};
 use std::{env, io, sync::Arc};
 
 use tokio::net::TcpListener;
@@ -15,6 +18,8 @@ async fn main() -> std::process::ExitCode {
 async fn run() -> io::Result<std::process::ExitCode> {
     let mut limits = Limits::default();
     let mut data = None;
+    let mut password = env::var_os("KIQME_PASSWORD");
+    let mut username = "default".to_string();
     let mut metrics_addr = None;
     let mut log_format = "text".to_string();
     let mut slow_ms = 100;
@@ -31,10 +36,12 @@ async fn run() -> io::Result<std::process::ExitCode> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: kiqme [--bind HOST:PORT] [--max-frame BYTES] [--max-args COUNT] [--data PATH] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS]"
+                    "Usage: kiqme [--bind HOST:PORT] [--requirepass PASSWORD] [--username USER] [--max-frame BYTES] [--max-args COUNT] [--data PATH] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS]"
                 );
                 return Ok(std::process::ExitCode::SUCCESS);
             }
+            "--requirepass" => password = Some(args.next().ok_or_else(invalid)?.into()),
+            "--username" => username = args.next().ok_or_else(invalid)?,
             "--metrics-bind" => metrics_addr = Some(args.next().ok_or_else(invalid)?),
             "--log-format" => {
                 log_format = args.next().ok_or_else(invalid)?;
@@ -67,6 +74,16 @@ async fn run() -> io::Result<std::process::ExitCode> {
             _ => return Err(invalid()),
         }
     }
+    let password = password
+        .map(|value| {
+            value.into_string().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "authentication password must be valid UTF-8",
+                )
+            })
+        })
+        .transpose()?;
     let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .buffered_lines_limit(1024)
         .lossy(true)
@@ -85,7 +102,17 @@ async fn run() -> io::Result<std::process::ExitCode> {
     }
     .map_err(io::Error::other)?;
     let _guard = guard;
+    if username.is_empty()
+        || (username != "default" && password.as_ref().is_none_or(String::is_empty))
+    {
+        return Err(invalid());
+    }
+    let auth = Arc::new(match password.filter(|p| !p.is_empty()) {
+        Some(password) => Authentication::new(username.into_bytes(), password.into_bytes()),
+        None => Authentication::default(),
+    });
     let config = ServerConfig {
+        auth,
         limits,
         data,
         cache_bytes,
@@ -105,6 +132,7 @@ async fn run() -> io::Result<std::process::ExitCode> {
 }
 
 struct ServerConfig {
+    auth: Arc<Authentication>,
     limits: Limits,
     data: Option<String>,
     cache_bytes: usize,
@@ -118,6 +146,7 @@ async fn run_server(
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
 ) -> io::Result<()> {
     let ServerConfig {
+        auth,
         limits,
         data,
         cache_bytes,
@@ -199,9 +228,10 @@ async fn run_server(
         let (stream, _) = listener.accept().await?;
         stream.set_nodelay(true)?;
         let store = store.clone();
+        let auth = auth.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(e) = serve(stream, limits, id, store).await {
+            if let Err(e) = serve_with_auth(stream, limits, id, store, auth).await {
                 tracing::debug!(event = "connection_closed", connection_id = id, error_kind = ?e.kind(), "connection ended with I/O error");
             }
         });
