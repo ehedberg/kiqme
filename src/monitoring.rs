@@ -5,10 +5,20 @@ use std::io;
 use tokio::net::TcpListener;
 
 pub async fn serve(listener: TcpListener, store: Store) -> io::Result<()> {
+    serve_until_shutdown(listener, store, tokio_util::sync::CancellationToken::new()).await
+}
+
+pub async fn serve_until_shutdown(
+    listener: TcpListener,
+    store: Store,
+    shutdown: tokio_util::sync::CancellationToken,
+) -> io::Result<()> {
     let router = Router::new()
         .route("/metrics", get(metrics))
         .with_state(store);
-    axum::serve(listener, router).await
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await
 }
 async fn metrics(State(store): State<Store>) -> ([(header::HeaderName, &'static str); 1], String) {
     (

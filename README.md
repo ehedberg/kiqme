@@ -289,8 +289,24 @@ error outcome. Command diagnostics contain no request arguments.
 The executable uses a bounded, nonblocking log writer (1,024 queued lines), so a
 slow stderr consumer cannot stall writes. Full queues drop logs; the cumulative
 `kiqme_log_lines_dropped` gauge is refreshed by the one-second maintenance loop.
-Abrupt termination can lose buffered logs. This does not add graceful shutdown
-or distributed tracing.
+Abrupt termination can lose buffered logs.
+
+## Graceful shutdown
+
+Send SIGTERM or SIGINT on Unix, or press Ctrl-C. The server stops accepting
+connections and snapshot requests, closes idle connections and wakes clients
+waiting on empty BRPOP queues. It finishes submitted pops, complete commands
+already buffered for execution, active commits, replies and any running snapshot.
+A MULTI without EXEC is discarded. Stop producers and workers first if you need
+to avoid disconnects during deployment.
+
+The default deadline is 30 seconds. Set `--shutdown-timeout SECONDS` to a
+positive integer and allow longer than this in the service manager. The server
+logs `shutdown_started`, closes storage after draining, logs `shutdown_complete`
+and flushes buffered logs on normal exit. If the deadline expires, the process
+exits with status 1. A committed write may have no reply, logs may be lost and
+a partial snapshot may remain under a temporary name. Memory-only data is
+discarded on exit. Shutdown does not create a snapshot.
 
 ## Running and testing
 

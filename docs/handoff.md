@@ -1,5 +1,15 @@
 # kiqme project handoff
 
+## Graceful shutdown
+
+[Shutdown behavior](../README.md#graceful-shutdown) covers SIGTERM/SIGINT
+and a 30-second default process deadline. A shared cancellation token stops
+admission and idle waits. Track new server tasks in the task tracker and await
+started blocking operations before returning. Cancel BRPOP only between pop
+attempts so a committed removal can still deliver its reply. A watchdog thread
+bounds shutdown even if Tokio teardown waits on blocking work. Run
+`cargo test --all-targets -- --ignored` for the process and loopback checks.
+
 ## On-demand snapshots
 
 Persistent Unix servers can opt into `--snapshot-dir DIR` and take an online

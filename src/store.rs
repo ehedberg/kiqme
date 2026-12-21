@@ -12,6 +12,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) type Data = Vec<u8>;
 #[derive(Clone)]
@@ -399,10 +400,15 @@ impl Store {
     }
 
     // Subscribe before checking the queues so a concurrent push cannot be lost.
-    pub(crate) async fn brpop(&self, db: usize, args: &[&[u8]]) -> io::Result<Reply<'static>> {
+    pub(crate) async fn brpop(
+        &self,
+        db: usize,
+        args: &[&[u8]],
+        shutdown: &CancellationToken,
+    ) -> io::Result<Option<Reply<'static>>> {
         let mut observation = crate::telemetry::Brpop::new(self.metrics());
-        let result = self.brpop_inner(db, args, &mut observation).await;
-        observation.completed = true;
+        let result = self.brpop_inner(db, args, shutdown, &mut observation).await;
+        observation.completed = !matches!(result, Ok(None));
         result
     }
 
@@ -410,11 +416,12 @@ impl Store {
         &self,
         db: usize,
         args: &[&[u8]],
+        shutdown: &CancellationToken,
         observation: &mut crate::telemetry::Brpop<'_>,
-    ) -> io::Result<Reply<'static>> {
+    ) -> io::Result<Option<Reply<'static>>> {
         if args.len() < 2 {
             observation.error = true;
-            return Ok(SYNTAX);
+            return Ok(Some(SYNTAX));
         }
         let Some(delay) = std::str::from_utf8(args.last().unwrap())
             .ok()
@@ -422,13 +429,16 @@ impl Store {
             .and_then(|n| Duration::try_from_secs_f64(n).ok())
         else {
             observation.error = true;
-            return Ok(Error("ERR invalid timeout"));
+            return Ok(Some(Error("ERR invalid timeout")));
         };
         let Some(end) = tokio::time::Instant::now().checked_add(delay) else {
             observation.error = true;
-            return Ok(NUMBER);
+            return Ok(Some(NUMBER));
         };
         loop {
+            if shutdown.is_cancelled() {
+                return Ok(None);
+            }
             let changed = self.0.databases[db].changed.notified();
             let (reply, elapsed) = if self.is_persistent() {
                 let args: Vec<_> = args.iter().map(|a| a.to_vec()).collect();
@@ -450,13 +460,15 @@ impl Store {
             observation.elapsed += elapsed;
             if !matches!(reply, NullArray) {
                 observation.error = matches!(reply, Error(_) | OwnedError(_));
-                return Ok(reply);
+                return Ok(Some(reply));
             }
             let _blocking = self.metrics().blocked();
-            if delay.is_zero() {
-                changed.await;
-            } else if tokio::time::timeout_at(end, changed).await.is_err() {
-                return Ok(NullArray);
+            // Cancel only the empty-queue wait. A submitted pop can already
+            // have removed a job and must deliver its reply.
+            tokio::select! {
+                _ = shutdown.cancelled() => return Ok(None),
+                _ = changed => (),
+                _ = tokio::time::sleep_until(end), if !delay.is_zero() => return Ok(Some(NullArray)),
             }
         }
     }
@@ -699,7 +711,11 @@ mod persistence_waiter_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("store.redb")).unwrap();
         let worker = store.clone();
-        let wait = tokio::spawn(async move { worker.brpop(0, &[b"queue", b"0"]).await });
+        let wait = tokio::spawn(async move {
+            worker
+                .brpop(0, &[b"queue", b"0"], &CancellationToken::new())
+                .await
+        });
         tokio::time::sleep(Duration::from_millis(20)).await;
         store
             .0
@@ -737,6 +753,44 @@ mod group_commit_tests {
             .await
             .unwrap();
     }
+    #[tokio::test]
+    async fn shutdown_delivers_in_flight_exec_and_pop_after_commit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("drain.redb")).unwrap();
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"*1\r\n$5\r\nMULTI\r\n*3\r\n$5\r\nRPUSH\r\n$1\r\nq\r\n$1\r\na\r\n*1\r\n$4\r\nEXEC\r\n",
+             b"+OK\r\n+QUEUED\r\n*1\r\n:1\r\n"),
+            (b"*3\r\n$5\r\nBRPOP\r\n$1\r\nq\r\n$1\r\n0\r\n",
+             b"*2\r\n$1\r\nq\r\n$1\r\na\r\n"),
+        ];
+        for (wire, expected) in cases {
+            let (mut client, server) = tokio::io::duplex(1024);
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(crate::server::serve_until_shutdown(
+                server,
+                Default::default(),
+                1,
+                store.clone(),
+                Default::default(),
+                stop.clone(),
+            ));
+            let (waiting, resume) = pause(&store);
+            client.write_all(wire).await.unwrap();
+            ready(waiting).await;
+            stop.cancel();
+            tokio::task::yield_now().await;
+            resume.send(()).unwrap();
+            let mut reply = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut reply))
+                .await
+                .unwrap()
+                .unwrap();
+            task.await.unwrap().unwrap();
+            assert_eq!(&reply, expected);
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn grouped_replies_wait_for_durability_and_recover() {
         let dir = tempfile::tempdir().unwrap();

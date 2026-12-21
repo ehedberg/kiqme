@@ -1,10 +1,12 @@
 use kiqme::{
     resp::Limits,
-    server::{Authentication, serve_with_auth},
+    server::{Authentication, serve_until_shutdown},
 };
 use std::{env, io, sync::Arc};
 
+use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     match run().await {
@@ -24,6 +26,7 @@ async fn run() -> io::Result<std::process::ExitCode> {
     let mut username = "default".to_string();
     let mut metrics_addr = None;
     let mut log_format = "text".to_string();
+    let mut shutdown_seconds = 30u32;
     let mut slow_ms = 100;
     let mut cache_bytes = kiqme::store::Store::DEFAULT_CACHE_BYTES;
     let mut max_connections = 128;
@@ -43,7 +46,7 @@ async fn run() -> io::Result<std::process::ExitCode> {
                     ""
                 };
                 println!(
-                    "Usage: kiqme [--bind HOST:PORT] [--requirepass PASSWORD] [--username USER] [--max-frame BYTES] [--max-args COUNT] [--data PATH{snapshot}] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS]"
+                    "Usage: kiqme [--bind HOST:PORT] [--requirepass PASSWORD] [--username USER] [--max-frame BYTES] [--max-args COUNT] [--data PATH{snapshot}] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS] [--shutdown-timeout SECONDS]"
                 );
                 return Ok(std::process::ExitCode::SUCCESS);
             }
@@ -55,6 +58,13 @@ async fn run() -> io::Result<std::process::ExitCode> {
                 if !matches!(log_format.as_str(), "text" | "json") {
                     return Err(invalid());
                 }
+            }
+            "--shutdown-timeout" => {
+                shutdown_seconds = args
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or_else(invalid)?;
             }
             "--slow-operation-ms" => {
                 slow_ms = args
@@ -139,14 +149,52 @@ async fn run() -> io::Result<std::process::ExitCode> {
         metrics_addr,
         slow_ms,
     };
-    let result = run_server(config, dropped_logs).await;
+    let shutdown = CancellationToken::new();
+    let server = run_server(config, shutdown.clone(), dropped_logs);
+    tokio::pin!(server);
+    let result = tokio::select! {
+        biased;
+        signal = shutdown_signal() => {
+            signal?;
+            // Runtime teardown waits for blocking jobs even after task cancellation.
+            // Keep a process deadline through database close and log flushing.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(shutdown_seconds.into()));
+                tracing::error!(event="shutdown_timeout", "forcing exit after shutdown deadline");
+                std::process::exit(1);
+            });
+            tracing::info!(event="shutdown_started", shutdown_seconds, "draining kiqme");
+            shutdown.cancel();
+            server.await
+        }
+        result = &mut server => result,
+    };
     Ok(match result {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(()) => {
+            tracing::info!(event = "shutdown_complete", "kiqme stopped");
+            std::process::ExitCode::SUCCESS
+        }
         Err(error) => {
             tracing::error!(event = "server_failed", error = %error, error_kind = ?error.kind(), "kiqme stopped with an error");
             std::process::ExitCode::FAILURE
         }
     })
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() -> io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    tokio::select! {
+        _ = term.recv() => Ok(()),
+        _ = interrupt.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() -> io::Result<()> {
+    tokio::signal::ctrl_c().await
 }
 
 struct ServerConfig {
@@ -163,6 +211,7 @@ struct ServerConfig {
 }
 async fn run_server(
     config: ServerConfig,
+    shutdown: CancellationToken,
     dropped_logs: tracing_appender::non_blocking::ErrorCounter,
 ) -> io::Result<()> {
     let ServerConfig {
@@ -204,12 +253,22 @@ async fn run_server(
     } else {
         kiqme::store::Store::default()
     };
+    if shutdown.is_cancelled() {
+        return Ok(());
+    }
+    let tasks = TaskTracker::new();
     #[cfg(unix)]
     if let Some((dir, mut requests)) = snapshots {
         use kiqme::store::SnapshotStatus;
         let source = store.clone();
-        tokio::spawn(async move {
-            while requests.recv().await.is_some() {
+        let stop = shutdown.clone();
+        tasks.spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    request = requests.recv() => if request.is_none() { break; },
+                }
                 let store = source.clone();
                 let stamp = std::time::UNIX_EPOCH
                     .elapsed()
@@ -241,13 +300,15 @@ async fn run_server(
         let metrics_listener = TcpListener::bind(addr).await?;
         tracing::info!(event = "metrics_listening", address = %metrics_listener.local_addr()?, "Prometheus metrics listening");
         let metrics_store = store.clone();
-        tokio::spawn(async move {
-            if let Err(error) = kiqme::monitoring::serve(metrics_listener, metrics_store).await {
+        let stop = shutdown.clone();
+        tasks.spawn(async move {
+            if let Err(error) = kiqme::monitoring::serve_until_shutdown(metrics_listener, metrics_store, stop).await {
                 tracing::error!(event = "metrics_listener_failed", error_kind = ?error.kind(), "metrics listener stopped");
             }
         });
         let sampler = store.clone();
-        tokio::spawn(async move {
+        let stop = shutdown.clone();
+        tasks.spawn(async move {
             loop {
                 let sampler = sampler.clone();
                 match tokio::task::spawn_blocking(move || sampler.sample_metrics()).await {
@@ -260,16 +321,23 @@ async fn run_server(
                         break;
                     }
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => (),
+                }
             }
         });
     }
     tracing::info!(event = "listening", address = %listener.local_addr()?, persistent = store.is_persistent(), cache_bytes, max_connections, max_frame_bytes = limits.frame_bytes, max_arguments = limits.arguments, slow_operation_ms = slow_ms, startup_ms = startup.elapsed().as_secs_f64() * 1000., "kiqme ready");
     let cleaner = store.clone();
-    tokio::spawn(async move {
+    let stop = shutdown.clone();
+    tasks.spawn(async move {
         let mut failed = false;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+            }
             cleaner.set_dropped_logs(dropped_logs.dropped_lines());
             let cleaner = cleaner.clone();
             match tokio::task::spawn_blocking(move || cleaner.purge()).await {
@@ -286,21 +354,29 @@ async fn run_server(
     for id in 1i64.. {
         // Acquire before accept: idle sockets cannot create unlimited tasks or
         // request/transaction buffers while the writer is backpressured.
-        let permit = connections
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(io::Error::other)?;
-        let (stream, _) = listener.accept().await?;
+        let (permit, stream) = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            result = async {
+                let permit = connections.clone().acquire_owned().await.map_err(io::Error::other)?;
+                let (stream, _) = listener.accept().await?;
+                Ok::<_, io::Error>((permit, stream))
+            } => result?,
+        };
         stream.set_nodelay(true)?;
         let store = store.clone();
         let auth = auth.clone();
-        tokio::spawn(async move {
+        let stop = shutdown.clone();
+        tasks.spawn(async move {
             let _permit = permit;
-            if let Err(e) = serve_with_auth(stream, limits, id, store, auth).await {
+            if let Err(e) = serve_until_shutdown(stream, limits, id, store, auth, stop).await {
                 tracing::debug!(event = "connection_closed", connection_id = id, error_kind = ?e.kind(), "connection ended with I/O error");
             }
         });
     }
+    drop(listener);
+    tasks.close();
+    tasks.wait().await;
+    drop(store);
     Ok(())
 }

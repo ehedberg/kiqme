@@ -312,6 +312,25 @@ pub async fn serve_with_auth(
     store: Store,
     auth: std::sync::Arc<Authentication>,
 ) -> io::Result<()> {
+    serve_until_shutdown(
+        stream,
+        limits,
+        id,
+        store,
+        auth,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+}
+
+pub async fn serve_until_shutdown(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    limits: Limits,
+    id: i64,
+    store: Store,
+    auth: std::sync::Arc<Authentication>,
+    shutdown: tokio_util::sync::CancellationToken,
+) -> io::Result<()> {
     let _connection = store.connection();
     let mut stream = crate::telemetry::Metered {
         inner: stream,
@@ -326,9 +345,13 @@ pub async fn serve_with_auth(
     let mut input = BytesMut::with_capacity(8192);
     let mut output = Vec::new();
     loop {
-        let n = stream
-            .read_buf(&mut (&mut input).limit(if store.is_persistent() { 65536 } else { 8192 }))
-            .await?;
+        // Stop at read boundaries. Never cancel a submitted commit or its reply.
+        let mut chunk = (&mut input).limit(if store.is_persistent() { 65536 } else { 8192 });
+        let n = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Ok(()),
+            read = stream.read_buf(&mut chunk) => read?,
+        };
         if n == 0 {
             return Ok(());
         }
@@ -343,19 +366,29 @@ pub async fn serve_with_auth(
                         output.clear();
                         let mut pending = BytesMut::new();
                         {
-                            let wait = store.brpop(state.db, &req.args[1..]);
+                            let wait = store.brpop(state.db, &req.args[1..], &shutdown);
                             tokio::pin!(wait);
                             let reply = loop {
                                 let mut chunk = (&mut pending).limit(8192);
                                 tokio::select! {
                                     biased;
-                                    n=stream.read_buf(&mut chunk)=>{if n?==0 || pending.len()>limits.frame_bytes {return Ok(());}}
-                                    reply=&mut wait=>break reply?,
+                                    n = stream.read_buf(&mut chunk), if !shutdown.is_cancelled() => {
+                                        if n? == 0 || pending.len() > limits.frame_bytes {
+                                            return Ok(());
+                                        }
+                                    }
+                                    reply = &mut wait => match reply? {
+                                        Some(reply) => break reply,
+                                        None => return Ok(()),
+                                    },
                                 }
                             };
                             reply.encode(state.protocol, &mut output)?;
                         }
                         input.advance(req.consumed);
+                        if shutdown.is_cancelled() {
+                            return stream.write_all(&output).await;
+                        }
                         input.extend_from_slice(&pending);
                         continue;
                     }
