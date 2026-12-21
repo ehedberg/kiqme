@@ -1,63 +1,41 @@
 use crate::resp::Reply;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
 // This marker passes Sidekiq's minimum-version check; it is not a claim that
 // kiqme implements all commands or behavior of that Redis release.
 const COMPAT_VERSION: &str = "7.0.0";
 pub(crate) struct Info {
     started: Instant,
-    clients: AtomicUsize,
-    connections: AtomicUsize,
-    peak_payload: AtomicUsize,
+    pub(crate) metrics: crate::telemetry::Metrics,
 }
 impl Default for Info {
     fn default() -> Self {
         Self {
             started: Instant::now(),
-            clients: AtomicUsize::new(0),
-            connections: AtomicUsize::new(0),
-            peak_payload: AtomicUsize::new(0),
+            metrics: Default::default(),
         }
     }
 }
 pub(crate) struct Connection(Arc<Info>);
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.0.clients.fetch_sub(1, Ordering::Relaxed);
+        self.0.metrics.clients.dec();
     }
 }
 impl Info {
     pub(crate) fn connect(self: &Arc<Self>) -> Connection {
-        self.clients.fetch_add(1, Ordering::Relaxed);
-        self.connections.fetch_add(1, Ordering::Relaxed);
+        self.metrics.clients.inc();
+        self.metrics.connections.inc();
         Connection(self.clone())
     }
     pub(crate) fn reply(
         &self,
         sections: &[&[u8]],
-        payload: usize,
         keyspace: &str,
         persistent: bool,
     ) -> Reply<'static> {
-        let peak = self
-            .peak_payload
-            .fetch_max(payload, Ordering::Relaxed)
-            .max(payload);
-        let include = |name: &[u8]| {
-            sections.is_empty()
-                || sections.iter().any(|s| {
-                    s.eq_ignore_ascii_case(name)
-                        || s.eq_ignore_ascii_case(b"DEFAULT")
-                        || s.eq_ignore_ascii_case(b"ALL")
-                        || s.eq_ignore_ascii_case(b"EVERYTHING")
-                })
-        };
+        let (payload, peak_payload) = self.metrics.dataset_memory();
+        let include = |name: &[u8]| includes(sections, name);
         let mut out = String::new();
         let mut section = |name: &str, content: String| {
             if include(name.as_bytes()) {
@@ -80,32 +58,61 @@ impl Info {
         section(
             "Clients",
             format!(
-                "connected_clients:{}\r\n",
-                self.clients.load(Ordering::Relaxed)
+                "connected_clients:{}\r\nblocked_clients:{}\r\n",
+                self.metrics.clients.get(),
+                self.metrics.blocked.get()
             ),
         );
-        section(
-            "Memory",
-            format!(
-                "used_memory:{payload}\r\nused_memory_human:{}\r\nused_memory_peak:{peak}\r\nused_memory_peak_human:{}\r\nkiqme_memory_measurement:logical_payload_bytes\r\nkiqme_memory_peak_sampling:info\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n",
-                human(payload),
-                human(peak)
-            ),
-        );
+        if include(b"Memory") {
+            let memory = crate::memory::snapshot();
+            let mut fields = format!(
+                "used_memory:{}\r\nused_memory_human:{}\r\nused_memory_peak:{}\r\nused_memory_peak_human:{}\r\nallocator_allocated:{}\r\nmem_allocator:system\r\nkiqme_memory_measurement:{}\r\nkiqme_memory_peak_tracking:allocator_events\r\nkiqme_dataset_logical_bytes:{payload}\r\nkiqme_dataset_logical_peak_bytes:{peak_payload}\r\nmaxmemory:0\r\nmaxmemory_policy:noeviction\r\n",
+                memory.allocated,
+                human(memory.allocated),
+                memory.peak,
+                human(memory.peak),
+                memory.allocated,
+                crate::memory::MEASUREMENT
+            );
+            fields.push_str(&format!(
+                "kiqme_rss_available:{}\r\n",
+                u8::from(memory.resident.is_some())
+            ));
+            if let Some((rss, peak)) = memory.resident {
+                fields.push_str(&format!("used_memory_rss:{rss}\r\nused_memory_rss_human:{}\r\nkiqme_used_memory_rss_peak:{peak}\r\nkiqme_used_memory_rss_peak_human:{}\r\nkiqme_rss_peak_tracking:os_high_water_mark\r\n", human(rss as usize), human(peak as usize)));
+            }
+            section("Memory", fields);
+        }
         section(
             "Persistence",
             format!(
-                "loading:0\r\naof_enabled:0\r\nkiqme_persistence_enabled:{}\r\nkiqme_storage_engine:{}\r\nkiqme_durability:{}\r\n",
+                "loading:0\r\naof_enabled:0\r\nkiqme_persistence_enabled:{}\r\nkiqme_storage_engine:{}\r\nkiqme_durability:{}\r\nkiqme_commits:{}\r\nkiqme_storage_errors:{}\r\nkiqme_commit_seconds:{}\r\n",
                 u8::from(persistent),
                 if persistent { "redb" } else { "memory" },
-                if persistent { "immediate" } else { "none" }
+                if persistent { "immediate" } else { "none" },
+                self.metrics.commits.get(),
+                self.metrics.storage_errors.get(),
+                self.metrics
+                    .phases
+                    .with_label_values(&["commit"])
+                    .get_sample_sum()
             ),
         );
         section(
             "Stats",
             format!(
-                "total_connections_received:{}\r\n",
-                self.connections.load(Ordering::Relaxed)
+                "total_connections_received:{}\r\ntotal_commands_processed:{}\r\ntotal_net_input_bytes:{}\r\ntotal_net_output_bytes:{}\r\ntotal_error_replies:{}\r\nkiqme_protocol_errors:{}\r\nkiqme_slow_operations:{}\r\nkiqme_slow_logs_suppressed:{}\r\nkiqme_log_lines_dropped:{}\r\nkiqme_blocking_cancellations:{}\r\nkiqme_blocking_wait_seconds:{}\r\n",
+                self.metrics.connections.get(),
+                self.metrics.request_count(),
+                self.metrics.input_bytes.get(),
+                self.metrics.output_bytes.get(),
+                self.metrics.error_replies.get(),
+                self.metrics.protocol_errors.get(),
+                self.metrics.slow.get(),
+                self.metrics.slow_suppressed.get(),
+                self.metrics.dropped_logs.get(),
+                self.metrics.blocking_cancellations.get(),
+                self.metrics.blocking.get_sample_sum()
             ),
         );
         section(
@@ -117,11 +124,115 @@ impl Info {
     }
 }
 fn human(bytes: usize) -> String {
-    if bytes < 1024 {
-        format!("{bytes}B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.2}K", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.2}M", bytes as f64 / (1024.0 * 1024.0))
+    let mut value = bytes as f64;
+    let mut unit = "B";
+    for next in ["K", "M", "G", "T", "P"] {
+        if value < 1024. {
+            break;
+        }
+        value /= 1024.;
+        unit = next;
     }
+    if unit == "B" {
+        format!("{bytes}B")
+    } else {
+        format!("{value:.2}{unit}")
+    }
+}
+
+pub(crate) fn includes(sections: &[&[u8]], name: &[u8]) -> bool {
+    sections.is_empty()
+        || sections.iter().any(|s| {
+            s.eq_ignore_ascii_case(name)
+                || s.eq_ignore_ascii_case(b"DEFAULT")
+                || s.eq_ignore_ascii_case(b"ALL")
+                || s.eq_ignore_ascii_case(b"EVERYTHING")
+        })
+}
+
+impl Info {
+    pub(crate) fn prometheus(&self, persistent: bool, failed: bool) -> String {
+        let mut out = prometheus::TextEncoder::new()
+            .encode_to_string(&self.metrics.registry.gather())
+            .expect("registered metrics encode");
+        for (name, help, value) in [
+            (
+                "kiqme_uptime_seconds",
+                "Seconds since store initialization.",
+                self.started.elapsed().as_secs(),
+            ),
+            (
+                "kiqme_persistence_enabled",
+                "Whether redb persistence is enabled.",
+                u64::from(persistent),
+            ),
+            (
+                "kiqme_store_available",
+                "Whether store operations can be served.",
+                u64::from(!failed),
+            ),
+        ] {
+            out.push_str(&format!(
+                "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}\n"
+            ));
+        }
+        let memory = crate::memory::snapshot();
+        let (payload, peak_payload) = self.metrics.dataset_memory();
+        for (name, help, value) in [
+            (
+                "kiqme_allocator_allocated_bytes",
+                "Live process-wide Rust global allocator bytes (usable size on Linux/macOS; requested size elsewhere).",
+                memory.allocated as u64,
+            ),
+            (
+                "kiqme_allocator_allocated_peak_bytes",
+                "Process-wide allocator high-water mark maintained on allocation events, independent of monitoring reads.",
+                memory.peak as u64,
+            ),
+            (
+                "kiqme_dataset_logical_bytes",
+                "Stored logical dataset bytes, including disk lists and expired entries pending reclamation; excludes allocator overhead.",
+                payload,
+            ),
+            (
+                "kiqme_dataset_logical_peak_bytes",
+                "Logical dataset high-water mark at command boundaries, including EXEC children and states later rolled back.",
+                peak_payload,
+            ),
+        ] {
+            gauge(&mut out, name, help, value);
+        }
+        out.push_str(&format!("# HELP kiqme_allocator_info Allocator measurement source.\n# TYPE kiqme_allocator_info gauge\nkiqme_allocator_info{{allocator=\"system\",measurement=\"{}\"}} 1\n", crate::memory::MEASUREMENT));
+        gauge(
+            &mut out,
+            "kiqme_process_rss_available",
+            "Whether OS resident memory and its high-water mark are available.",
+            u64::from(memory.resident.is_some()),
+        );
+        if let Some((rss, peak)) = memory.resident {
+            gauge(
+                &mut out,
+                "kiqme_process_resident_memory_bytes",
+                "Current process RSS reported by the OS.",
+                rss,
+            );
+            gauge(
+                &mut out,
+                "kiqme_process_resident_memory_peak_bytes",
+                "Process RSS high-water mark maintained by the OS, independent of monitoring reads.",
+                peak,
+            );
+        }
+        out.push_str(&format!("# HELP kiqme_build_info Build version.\n# TYPE kiqme_build_info gauge\nkiqme_build_info{{version=\"{}\"}} 1\n", env!("CARGO_PKG_VERSION")));
+        out
+    }
+}
+
+fn gauge(out: &mut String, name: &str, help: &str, value: u64) {
+    use std::fmt::Write;
+    writeln!(
+        out,
+        "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}"
+    )
+    .unwrap();
 }

@@ -3,9 +3,21 @@ use std::{env, io, sync::Arc};
 
 use tokio::net::TcpListener;
 #[tokio::main]
-async fn main() -> io::Result<()> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("kiqme: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+async fn run() -> io::Result<std::process::ExitCode> {
     let mut limits = Limits::default();
     let mut data = None;
+    let mut metrics_addr = None;
+    let mut log_format = "text".to_string();
+    let mut slow_ms = 100;
     let mut cache_bytes = kiqme::store::Store::DEFAULT_CACHE_BYTES;
     let mut max_connections = 128;
     let mut addr = "127.0.0.1:6380".to_string();
@@ -15,13 +27,26 @@ async fn main() -> io::Result<()> {
         match arg.as_str() {
             "-V" | "--version" => {
                 println!("kiqme {}", env!("CARGO_PKG_VERSION"));
-                return Ok(());
+                return Ok(std::process::ExitCode::SUCCESS);
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: kiqme [--bind HOST:PORT] [--max-frame BYTES] [--max-args COUNT] [--data PATH] [--cache-bytes BYTES] [--max-connections COUNT]"
+                    "Usage: kiqme [--bind HOST:PORT] [--max-frame BYTES] [--max-args COUNT] [--data PATH] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS]"
                 );
-                return Ok(());
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
+            "--metrics-bind" => metrics_addr = Some(args.next().ok_or_else(invalid)?),
+            "--log-format" => {
+                log_format = args.next().ok_or_else(invalid)?;
+                if !matches!(log_format.as_str(), "text" | "json") {
+                    return Err(invalid());
+                }
+            }
+            "--slow-operation-ms" => {
+                slow_ms = args
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or_else(invalid)?
             }
             "--data" => data = Some(args.next().ok_or_else(invalid)?),
             "--bind" => addr = args.next().ok_or_else(invalid)?,
@@ -42,6 +67,72 @@ async fn main() -> io::Result<()> {
             _ => return Err(invalid()),
         }
     }
+    let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+        .buffered_lines_limit(1024)
+        .lossy(true)
+        .finish(io::stderr());
+    let dropped_logs = writer.error_counter();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .with_writer(writer)
+        .with_ansi(false);
+    if log_format == "json" {
+        subscriber.json().try_init()
+    } else {
+        subscriber.try_init()
+    }
+    .map_err(io::Error::other)?;
+    let _guard = guard;
+    let config = ServerConfig {
+        limits,
+        data,
+        cache_bytes,
+        max_connections,
+        addr,
+        metrics_addr,
+        slow_ms,
+    };
+    let result = run_server(config, dropped_logs).await;
+    Ok(match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(event = "server_failed", error = %error, error_kind = ?error.kind(), "kiqme stopped with an error");
+            std::process::ExitCode::FAILURE
+        }
+    })
+}
+
+struct ServerConfig {
+    limits: Limits,
+    data: Option<String>,
+    cache_bytes: usize,
+    max_connections: usize,
+    addr: String,
+    metrics_addr: Option<String>,
+    slow_ms: u64,
+}
+async fn run_server(
+    config: ServerConfig,
+    dropped_logs: tracing_appender::non_blocking::ErrorCounter,
+) -> io::Result<()> {
+    let ServerConfig {
+        limits,
+        data,
+        cache_bytes,
+        max_connections,
+        addr,
+        metrics_addr,
+        slow_ms,
+    } = config;
+    let startup = std::time::Instant::now();
+    tracing::info!(
+        event = "starting",
+        version = env!("CARGO_PKG_VERSION"),
+        persistent = data.is_some(),
+        "starting kiqme"
+    );
     let store = if let Some(path) = data {
         tokio::task::spawn_blocking(move || kiqme::store::Store::open_with_cache(path, cache_bytes))
             .await
@@ -49,16 +140,50 @@ async fn main() -> io::Result<()> {
     } else {
         kiqme::store::Store::default()
     };
+    store.set_slow_operation_ms(slow_ms);
     let listener = TcpListener::bind(addr).await?;
-    eprintln!("kiqme listening on {}", listener.local_addr()?);
+    if let Some(addr) = metrics_addr {
+        let metrics_listener = TcpListener::bind(addr).await?;
+        tracing::info!(event = "metrics_listening", address = %metrics_listener.local_addr()?, "Prometheus metrics listening");
+        let metrics_store = store.clone();
+        tokio::spawn(async move {
+            if let Err(error) = kiqme::monitoring::serve(metrics_listener, metrics_store).await {
+                tracing::error!(event = "metrics_listener_failed", error_kind = ?error.kind(), "metrics listener stopped");
+            }
+        });
+        let sampler = store.clone();
+        tokio::spawn(async move {
+            loop {
+                let sampler = sampler.clone();
+                match tokio::task::spawn_blocking(move || sampler.sample_metrics()).await {
+                    Ok(Ok(())) => (),
+                    _ => {
+                        tracing::error!(
+                            event = "metrics_sampling_failed",
+                            "keyspace sampling stopped"
+                        );
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            }
+        });
+    }
+    tracing::info!(event = "listening", address = %listener.local_addr()?, persistent = store.is_persistent(), cache_bytes, max_connections, max_frame_bytes = limits.frame_bytes, max_arguments = limits.arguments, slow_operation_ms = slow_ms, startup_ms = startup.elapsed().as_secs_f64() * 1000., "kiqme ready");
     let cleaner = store.clone();
     tokio::spawn(async move {
+        let mut failed = false;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            cleaner.set_dropped_logs(dropped_logs.dropped_lines());
             let cleaner = cleaner.clone();
             match tokio::task::spawn_blocking(move || cleaner.purge()).await {
-                Ok(Ok(())) => (),
-                failure => eprintln!("expiry sweep failed: {failure:?}"),
+                Ok(Ok(())) => failed = false,
+                _ if !failed => {
+                    tracing::error!(event = "expiry_sweep_failed", "expiry sweep failed");
+                    failed = true;
+                }
+                _ => (),
             }
         }
     });
@@ -77,7 +202,7 @@ async fn main() -> io::Result<()> {
         tokio::spawn(async move {
             let _permit = permit;
             if let Err(e) = serve(stream, limits, id, store).await {
-                eprintln!("connection {id}: {e}");
+                tracing::debug!(event = "connection_closed", connection_id = id, error_kind = ?e.kind(), "connection ended with I/O error");
             }
         });
     }

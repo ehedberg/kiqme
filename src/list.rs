@@ -2,8 +2,16 @@ use std::collections::VecDeque;
 
 // Memory mode only. Persistent lists use disk_list::List metadata and redb.
 #[derive(Default, Clone)]
-pub(crate) struct List(pub(crate) VecDeque<(i128, Vec<u8>)>);
+pub(crate) struct List(VecDeque<(i128, Vec<u8>)>, usize);
 impl List {
+    // Read-only access keeps every mutation behind the byte-accounting helpers.
+    pub(crate) fn entries(&self) -> &VecDeque<(i128, Vec<u8>)> {
+        &self.0
+    }
+
+    pub(crate) fn payload_bytes(&self) -> usize {
+        self.1
+    }
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
@@ -12,17 +20,25 @@ impl List {
     }
     pub(crate) fn push_front(&mut self, value: Vec<u8>) {
         let id = self.0.front().map_or(0, |(id, _)| id - 1);
+        self.1 += value.len();
         self.0.push_front((id, value));
     }
     pub(crate) fn push_back(&mut self, value: Vec<u8>) {
         let id = self.0.back().map_or(0, |(id, _)| id + 1);
+        self.1 += value.len();
         self.0.push_back((id, value));
     }
     pub(crate) fn pop_front(&mut self) -> Option<Vec<u8>> {
-        self.0.pop_front().map(|(_, v)| v)
+        self.0.pop_front().map(|(_, v)| {
+            self.1 -= v.len();
+            v
+        })
     }
     pub(crate) fn pop_back(&mut self) -> Option<Vec<u8>> {
-        self.0.pop_back().map(|(_, v)| v)
+        self.0.pop_back().map(|(_, v)| {
+            self.1 -= v.len();
+            v
+        })
     }
     pub(crate) fn get(&self, index: usize) -> Option<&Vec<u8>> {
         self.0.get(index).map(|(_, v)| v)
@@ -31,7 +47,13 @@ impl List {
         self.0.iter().map(|(_, v)| v)
     }
     pub(crate) fn retain(&mut self, mut f: impl FnMut(&Vec<u8>) -> bool) {
-        self.0.retain(|(_, value)| f(value));
+        self.0.retain(|(_, value)| {
+            let keep = f(value);
+            if !keep {
+                self.1 -= value.len();
+            }
+            keep
+        });
     }
     pub(crate) fn reverse(&mut self) {
         self.0.make_contiguous().reverse();

@@ -97,7 +97,7 @@ impl Persistence {
                         *v = data.to_vec();
                     }
                     (Value::Hash(v), 3) => {
-                        v.0.insert(identity.to_vec(), data.to_vec());
+                        v.insert(identity.to_vec(), data.to_vec());
                     }
                     (Value::Set(v), 4) if data.is_empty() => {
                         v.insert(identity);
@@ -109,7 +109,7 @@ impl Persistence {
                         if n.is_nan() {
                             return Err(invalid());
                         }
-                        v.0.insert(identity.to_vec(), n);
+                        v.insert(identity.to_vec(), n);
                     }
                     _ => return Err(invalid()),
                 }
@@ -299,12 +299,12 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
         Value::String(v) => add(&[], v),
         Value::DiskList(_) => (),
         Value::List(v) => {
-            for (id, value) in &v.0 {
+            for (id, value) in v.entries() {
                 add(&((*id as u128) ^ (1u128 << 127)).to_be_bytes(), value);
             }
         }
         Value::Hash(v) => {
-            for (field, value) in &v.0 {
+            for (field, value) in v.entries() {
                 add(field, value);
             }
         }
@@ -314,7 +314,7 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
             }
         }
         Value::SortedSet(v) => {
-            for (member, score) in &v.0 {
+            for (member, score) in v.entries() {
                 add(member, &score.to_bits().to_be_bytes());
             }
         }
@@ -340,8 +340,8 @@ pub(crate) fn diff(
             key.extend_from_slice(&((id as u128) ^ (1u128 << 127)).to_be_bytes());
             changes.push((key, value.cloned()));
         };
-        let mut old = old.0.iter().peekable();
-        let mut new = new.0.iter().peekable();
+        let mut old = old.entries().iter().peekable();
+        let mut new = new.entries().iter().peekable();
         while old.peek().is_some() || new.peek().is_some() {
             match (old.peek(), new.peek()) {
                 (Some((a, av)), Some((b, bv))) if a == b => {
@@ -434,29 +434,29 @@ mod entry_diff_tests {
             let mut before = decode_meta(&[kind, 0]).unwrap();
             match &mut before.value {
                 Value::Hash(v) => {
-                    v.0.insert(b"a".to_vec(), b"old".to_vec());
-                    v.0.insert(b"b".to_vec(), b"keep".to_vec());
+                    v.insert(b"a".to_vec(), b"old".to_vec());
+                    v.insert(b"b".to_vec(), b"keep".to_vec());
                 }
                 Value::Set(v) => {
                     v.insert(b"a");
                     v.insert(b"b");
                 }
                 Value::SortedSet(v) => {
-                    v.0.insert(b"a".to_vec(), 1.0);
-                    v.0.insert(b"b".to_vec(), 2.0);
+                    v.insert(b"a".to_vec(), 1.0);
+                    v.insert(b"b".to_vec(), 2.0);
                 }
                 _ => unreachable!(),
             }
             let mut after = before.clone();
             match &mut after.value {
                 Value::Hash(v) => {
-                    v.0.insert(b"a".to_vec(), b"new".to_vec());
+                    v.insert(b"a".to_vec(), b"new".to_vec());
                 }
                 Value::Set(v) => {
                     v.remove(b"a");
                 }
                 Value::SortedSet(v) => {
-                    v.0.insert(b"a".to_vec(), 3.0);
+                    v.insert(b"a".to_vec(), 3.0);
                 }
                 _ => unreachable!(),
             }

@@ -47,6 +47,7 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Run loopback TCP tests
         run: |
+          cargo test --locked --lib monitoring::tests -- --ignored
           cargo test --locked --test resp -- --ignored
           cargo test --locked --test persistence -- --ignored
           cargo test --locked --test resource_limits -- --ignored

@@ -334,13 +334,10 @@ set of fields or sections.
 
 Shared INFO state tracks monotonic uptime, active connections and cumulative
 connections. Serve holds an RAII connection guard, so EOF, task cancellation
-and error exits decrement the active count. Memory counts logical stored bytes:
-keys, strings/list/set members, hash fields/values and 8-byte sorted-set scores.
-It excludes allocator/container overhead, script cache, connection buffers and
-transaction queues. The peak is sampled on INFO calls, with both measurement
-and sampling labeled in the response. INFO currently costs O(total stored
-entries) even for narrow section selections; concurrent normal commands may
-change other databases between samples, so it is not a global snapshot.
+and error exits decrement the active count. The original INFO milestone put logical
+payload bytes under Redis memory names and sampled the peak on INFO reads. The
+allocator/RSS correction below supersedes those memory semantics. INFO Keyspace
+still enumerates entries and is not a global snapshot under concurrent memory writes.
 
 Four permanent wire tests cover identity, RESP2/3 bulk encoding, section
 selection, payload/keyspace/peak accounting, expiry, shared connections,
@@ -862,3 +859,103 @@ capacity gate remains essential. Raw reports/logs/storage are in ignored
 `target/sidekiq-redis-matched-v2/`; the interrupted initial setup is excluded.
 Validation after the benchmark: cargo fmt --check, Clippy with warnings denied,
 all regular Rust tests and Python compilation passed. No server code changed.
+
+
+## Structured logging and monitoring (December 21, 2026)
+
+INFO and an optional Prometheus HTTP listener now share per-store instrumentation
+in `src/telemetry.rs`. Enable HTTP with `--metrics-bind HOST:PORT`; it exposes
+`GET /metrics`. `--log-format text|json` selects stderr formatting; `RUST_LOG`
+controls filtering. The executable uses a bounded nonblocking tracing writer.
+`--slow-operation-ms` defaults to 100 and zero disables detection. Slow events
+are limited to one per second per store with suppression/drop counters.
+No OTLP exporter or distributed tracing is included.
+
+The shared measurements include connections, blocked clients, actual RESP network
+bytes, decoded request counts, RESP/protocol errors, commits, storage failure and
+logical dataset/peak counts and sampled live key counts (updated by the correction
+below). Prometheus adds histograms for request
+execution, execution-gate waits, writer admission/scheduling, durable finish and
+intentional BRPOP producer waits. Intentional waits do not trigger slow logs.
+Known command names form a fixed label vocabulary; diagnostics omit arguments,
+keys and payloads. Requests count queueing once, not EXEC children again; canceled
+BRPOP requests count once. Separate error counters distinguish top-level errors
+from all errors, including EXEC children. Measurements precede delivery/commit
+and do not establish successful acknowledgement. See README for exact boundaries.
+
+INFO initially skipped dataset enumeration unless Memory/Keyspace was selected.
+The allocator/RSS correction below further removes enumeration from Memory and
+replaces sampled logical-memory gauges/peaks with mutation accounting. Background
+sampling now covers only live keyspace counts; its timestamp is named
+`kiqme_keyspace_sample_timestamp_seconds`. HTTP scrapes take no database locks.
+
+An existing failed-store writer lifetime race surfaced during validation: response
+senders could drop before the writer released its temporary Store, allowing an
+immediate reopen attempt to race the redb file lock. All response senders are now
+retained until after releasing that Store, including groups rejected before
+execution. The existing failure/reopen test covers this path.
+
+
+Validation: formatting and Clippy with warnings denied pass; all 110 regular Rust
+tests pass (including the RESP TCP test), with three ignored loopback tests
+separately passing: real persistent server SIGKILL/recovery, connection admission,
+and the new HTTP route/method/content-type test. The Ruby API smoke and real worker smoke
+pass against disposable servers in both memory and persistent modes. Executable
+smokes verify JSON startup/failure events, nonzero startup-failure exit status,
+and live HTTP metrics; the benchmark launcher also passes readiness checks in
+both modes. Tests that used the old plain startup line now parse JSON readiness;
+the benchmark launcher accepts both historical and current text logs. CI runs
+the new HTTP loopback test explicitly.
+
+
+## Allocator, RSS and independent memory peaks (December 21, 2026)
+
+Redis-compatible `used_memory` / `allocator_allocated` now report live global
+allocator bytes; `used_memory_peak` is updated at allocation events. `src/memory.rs`
+wraps System with allocation-free atomic counters for allocation, zeroing,
+reallocation and deallocation. Native usable-block sizes include allocation
+rounding on Linux glibc/musl and Apple; other targets explicitly identify requested
+size accounting. This is process-wide Rust heap accounting, not logical payload,
+retained free arenas or RSS; allocations bypassing the global allocator are excluded.
+Backend-internal realloc temporaries are also outside those counters.
+
+Linux RSS / RSS peak use kernel VmRSS/VmHWM; Apple uses Mach task resident size/max.
+`used_memory_rss` and `kiqme_used_memory_rss_peak` are independent of allocator bytes.
+Unavailable RSS is omitted, with explicit availability fields/metrics. OS peak
+accounting catches resident growth between telemetry reads. Neither heap nor RSS
+peaks depend on INFO calls, Prometheus scrapes or enabling the metrics listener.
+
+Logical bytes now use only `kiqme_dataset_logical_bytes` and
+`kiqme_dataset_logical_peak_bytes`. Keyspace mutation views capture touched-key
+sizes and apply deltas when each command leaves the database lock. Cached list,
+hash, set and sorted-set sizes avoid scanning collections on every mutation;
+read-only collection storage access prevents bypassing the cache-maintaining
+helpers. Startup initializes counters from recovered data; rollback restores
+current bytes and retains the peak of attempted states. Peaks cover command
+boundaries, including EXEC children. Expired bytes count until access/sweeping
+reclaims them. Logical peak lifetime is the Store, not persisted history.
+
+INFO Memory no longer walks the dataset. The optional 15-second sampler only
+refreshes live key/expiry counts, and its timestamp now uses the keyspace name.
+See README's memory table for exact fields, metrics and measurement boundaries.
+
+A disposable CLI regression filled and drained 500,000 synthetic 256-byte list
+items with HTTP metrics disabled and zero monitoring reads during the workload.
+The first INFO afterward reported 13 logical current bytes, 128,000,026 logical
+peak bytes, 778,016 allocator current bytes and 157,914,400 allocator peak bytes;
+RSS was 139,390,976 bytes and OS RSS peak 170,115,072 bytes. A separate persistent
+10,000-item run retained logical peak 2,560,026 bytes with allocator peak 4,513,624
+bytes, demonstrating that disk payload is not reported as heap. These are diagnostic
+regressions, not throughput comparisons; exact process-memory values vary by run.
+Local raw numeric results are in ignored `target/memory-benchmark-regression.json`.
+
+
+Validation after the memory correction: fmt and Clippy with warnings denied pass;
+all 116 regular Rust tests and all three separate ignored loopback tests pass.
+Allocator tests cover aligned/zeroed allocation, growth/shrink/free, failed
+reallocation and concurrent accounting. Wire regressions fill/drain without any
+memory observations in RESP2/3 and both storage modes, and verify collection cache
+updates, recovery initialization and rollback. Both Ruby API and real worker
+smokes pass against disposable memory and persistent servers; executable JSON and
+HTTP checks also pass. Native allocator/RSS validation was performed on Linux;
+the Apple-specific native calls have not been run in this environment.

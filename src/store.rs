@@ -24,6 +24,17 @@ pub(crate) enum Value {
     SortedSet(crate::sorted_set::SortedSet),
 }
 impl Value {
+    fn payload_bytes(&self) -> u64 {
+        match self {
+            Self::String(v) => v.len() as u64,
+            Self::List(v) => v.payload_bytes() as u64,
+            Self::DiskList(v) => v.bytes,
+            Self::Set(v) => v.payload_bytes() as u64,
+            Self::Hash(v) => v.payload_bytes() as u64,
+            Self::SortedSet(v) => v.payload_bytes() as u64,
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Self::String(_) => "string",
@@ -40,6 +51,10 @@ pub(crate) struct Entry {
     pub(crate) expires: Option<SystemTime>,
 }
 impl Entry {
+    fn payload_bytes(&self, key: &[u8]) -> u64 {
+        key.len() as u64 + self.value.payload_bytes()
+    }
+
     fn new(value: Value) -> Self {
         Self {
             value,
@@ -83,6 +98,9 @@ pub(crate) struct Commands<'a> {
     storage_error: RefCell<Option<io::Error>>,
 }
 impl Commands<'_> {
+    pub(crate) fn metrics(&self) -> &crate::telemetry::Metrics {
+        self.store.metrics()
+    }
     fn with_disk<T>(
         &self,
         f: impl FnOnce(&redb::WriteTransaction) -> io::Result<T>,
@@ -135,6 +153,11 @@ impl Commands<'_> {
     fn rollback(&self) {
         for ((db, key), before) in self.journal.borrow().iter() {
             let mut map = self.store.0.databases[*db].keys.lock().unwrap();
+            let after_bytes = map.get(key).map_or(0, |entry| entry.payload_bytes(key));
+            let before_bytes = before.as_ref().map_or(0, |entry| entry.payload_bytes(key));
+            self.store
+                .metrics()
+                .dataset_change(after_bytes, before_bytes);
             map.remove(key);
             let original = before.clone();
             if let Some(original) = original {
@@ -161,7 +184,13 @@ impl Commands<'_> {
         }
         if !changes.is_empty() || self.disk_dirty.get() {
             self.with_disk(|write| crate::persistence::apply(write, &changes))?;
-            disk.finish(self.disk.borrow_mut().take().unwrap())?;
+            let start = std::time::Instant::now();
+            let result = disk.finish(self.disk.borrow_mut().take().unwrap());
+            self.store
+                .metrics()
+                .phase_result("commit", start.elapsed(), result.is_err());
+            result?;
+            self.store.metrics().commits.inc();
         }
         Ok(())
     }
@@ -175,42 +204,76 @@ impl Store {
         self.0.info.connect()
     }
 
+    pub(crate) fn metrics(&self) -> &crate::telemetry::Metrics {
+        &self.0.info.metrics
+    }
+
+    pub fn set_dropped_logs(&self, lines: usize) {
+        self.metrics()
+            .dropped_logs
+            .set(lines.min(i64::MAX as usize) as i64);
+    }
+
+    /// Zero disables slow-operation diagnostics. The default is 100 ms.
+    pub fn set_slow_operation_ms(&self, ms: u64) {
+        self.metrics().set_slow_ms(ms);
+    }
+
+    /// Samples live keyspace counts under the execution gate. Memory peaks need no sampling.
+    /// Run outside async executor threads.
+    pub fn sample_metrics(&self) -> io::Result<()> {
+        let _gate = self.0.execution.read().unwrap();
+        if self.0.failed.load(Ordering::Relaxed) {
+            return Err(io::Error::other("store unavailable"));
+        }
+        self.dataset_sample(SystemTime::now());
+        Ok(())
+    }
+
+    /// Encodes cached measurements without taking database locks.
+    pub fn prometheus_metrics(&self) -> String {
+        self.0
+            .info
+            .prometheus(self.is_persistent(), self.0.failed.load(Ordering::Relaxed))
+    }
+
     fn info(&self, sections: &[&[u8]], commands: &Commands<'_>) -> Reply<'static> {
-        let now = commands.now.get();
-        let mut payload = 0;
+        let keyspace = if crate::info::includes(sections, b"Keyspace") {
+            self.dataset_sample(commands.now.get())
+        } else {
+            String::new()
+        };
+        self.0.info.reply(sections, &keyspace, self.is_persistent())
+    }
+
+    fn dataset_sample(&self, now: SystemTime) -> String {
         let mut keyspace = String::new();
+        let mut key_count = 0;
+        let mut expiry_count = 0;
         for (i, db) in self.0.databases.iter().enumerate() {
-            let mut raw = db.keys.lock().unwrap();
-            let mut keys = Keyspace::new(&mut raw, commands, i);
-            keys.purge();
+            let keys = db.keys.lock().unwrap();
+            let mut live = 0;
             let mut expires = 0;
             let mut ttl = 0u128;
-            for (key, entry) in keys.iter() {
-                payload += key.len()
-                    + match &entry.value {
-                        Value::String(v) => v.len(),
-                        Value::List(v) => v.iter().map(Vec::len).sum(),
-                        Value::DiskList(v) => v.bytes as usize,
-                        Value::Set(v) => v.iter().map(Vec::len).sum(),
-                        Value::Hash(v) => v.payload_bytes(),
-                        Value::SortedSet(v) => v.payload_bytes(),
-                    };
+            for entry in keys.values().filter(|entry| entry.live(now)) {
+                live += 1;
                 if let Some(end) = entry.expires {
                     expires += 1;
                     ttl += end.duration_since(now).unwrap_or_default().as_millis();
                 }
             }
-            if !keys.is_empty() {
+            key_count += live;
+            expiry_count += expires as usize;
+            if live > 0 {
                 keyspace.push_str(&format!(
                     "db{i}:keys={},expires={expires},avg_ttl={}\r\n",
-                    keys.len(),
+                    live,
                     ttl.checked_div(expires).unwrap_or(0)
                 ));
             }
         }
-        self.0
-            .info
-            .reply(sections, payload, &keyspace, self.is_persistent())
+        self.metrics().sample(key_count, expiry_count);
+        keyspace
     }
 
     pub const DEFAULT_CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -229,6 +292,11 @@ impl Store {
             ..Default::default()
         };
         for (db, keys) in shared.databases.iter().zip(databases) {
+            let bytes = keys
+                .iter()
+                .map(|(key, entry)| entry.payload_bytes(key))
+                .sum();
+            shared.info.metrics.dataset_change(0, bytes);
             *db.keys.lock().unwrap() = keys;
         }
         let store = Self(Arc::new(shared));
@@ -275,6 +343,8 @@ impl Store {
                     Ok(()) => Ok(value),
                     Err(error) => {
                         self.0.failed.store(true, Ordering::Relaxed);
+                        self.metrics().storage_errors.inc();
+                        tracing::error!(event = "storage_failure", error_kind = ?error.kind(), error = %error, restart_required = true, "storage commit failed; store unavailable");
                         commands.rollback();
                         for db in &self.0.databases {
                             db.changed.notify_waiters();
@@ -288,11 +358,14 @@ impl Store {
                 }
             }
         };
+        let start = std::time::Instant::now();
         if transaction || self.is_persistent() {
             let _gate = self.0.execution.write().unwrap();
+            self.metrics().phase("gate", start.elapsed());
             run()
         } else {
             let _gate = self.0.execution.read().unwrap();
+            self.metrics().phase("gate", start.elapsed());
             run()
         }
     }
@@ -309,7 +382,20 @@ impl Store {
 
     // Subscribe before checking the queues so a concurrent push cannot be lost.
     pub(crate) async fn brpop(&self, db: usize, args: &[&[u8]]) -> io::Result<Reply<'static>> {
+        let mut observation = crate::telemetry::Brpop::new(self.metrics());
+        let result = self.brpop_inner(db, args, &mut observation).await;
+        observation.completed = true;
+        result
+    }
+
+    async fn brpop_inner(
+        &self,
+        db: usize,
+        args: &[&[u8]],
+        observation: &mut crate::telemetry::Brpop<'_>,
+    ) -> io::Result<Reply<'static>> {
         if args.len() < 2 {
+            observation.error = true;
             return Ok(SYNTAX);
         }
         let Some(delay) = std::str::from_utf8(args.last().unwrap())
@@ -317,27 +403,38 @@ impl Store {
             .and_then(|s| s.parse().ok())
             .and_then(|n| Duration::try_from_secs_f64(n).ok())
         else {
+            observation.error = true;
             return Ok(Error("ERR invalid timeout"));
         };
         let Some(end) = tokio::time::Instant::now().checked_add(delay) else {
+            observation.error = true;
             return Ok(NUMBER);
         };
         loop {
             let changed = self.0.databases[db].changed.notified();
-            let reply = if self.is_persistent() {
+            let (reply, elapsed) = if self.is_persistent() {
                 let args: Vec<_> = args.iter().map(|a| a.to_vec()).collect();
                 self.submit(args.iter().map(Vec::len).sum(), move |commands| {
                     let a: Vec<_> = args.iter().map(Vec::as_slice).collect();
                     commands.begin_command();
-                    Ok(commands.execute(db, b"BRPOP", &a))
+                    let start = std::time::Instant::now();
+                    let reply = commands.execute(db, b"BRPOP", &a);
+                    Ok((reply, start.elapsed()))
                 })
                 .await?
             } else {
-                self.with_commands(false, |commands| Ok(commands.execute(db, b"BRPOP", args)))?
+                self.with_commands(false, |commands| {
+                    let start = std::time::Instant::now();
+                    let reply = commands.execute(db, b"BRPOP", args);
+                    Ok((reply, start.elapsed()))
+                })?
             };
+            observation.elapsed += elapsed;
             if !matches!(reply, NullArray) {
+                observation.error = matches!(reply, Error(_) | OwnedError(_));
                 return Ok(reply);
             }
+            let _blocking = self.metrics().blocked();
             if delay.is_zero() {
                 changed.await;
             } else if tokio::time::timeout_at(end, changed).await.is_err() {
@@ -527,6 +624,15 @@ mod persistence_tests {
             Ok(())
         });
         assert!(result.is_err());
+        assert_eq!(store.metrics().commits.get(), 1);
+        assert_eq!(store.metrics().storage_errors.get(), 1);
+        assert_eq!(store.metrics().dataset_memory(), (4, 13));
+        assert!(
+            store
+                .prometheus_metrics()
+                .contains("kiqme_store_available 0\n")
+        );
+        assert!(store.sample_metrics().is_err());
         assert!(
             matches!(&store.0.databases[0].keys.lock().unwrap().get(b"x".as_slice()).unwrap().value,Value::String(v) if v==b"old")
         );

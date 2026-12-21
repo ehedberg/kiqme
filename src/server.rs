@@ -70,6 +70,26 @@ impl ConnectionState {
         id: i64,
         store: &Commands<'_>,
     ) -> io::Result<Vec<u8>> {
+        let start = std::time::Instant::now();
+        let result = self.request_inner(args, consumed, limits, id, store);
+        store.metrics().request(
+            crate::telemetry::command(args[0]),
+            start.elapsed(),
+            result
+                .as_ref()
+                .is_ok_and(|output| output.first() == Some(&b'-')),
+        );
+        result
+    }
+
+    fn request_inner(
+        &mut self,
+        args: &[&[u8]],
+        consumed: usize,
+        limits: Limits,
+        id: i64,
+        store: &Commands<'_>,
+    ) -> io::Result<Vec<u8>> {
         store.begin_command();
         let Self {
             db,
@@ -120,8 +140,11 @@ impl ConnectionState {
                             );
                             for args in &tx.commands {
                                 let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                                dispatch(&args, protocol, id, store, db)
-                                    .encode(*protocol, &mut output)?;
+                                let reply = dispatch(&args, protocol, id, store, db);
+                                if reply.is_error() {
+                                    store.metrics().error_replies.inc();
+                                }
+                                reply.encode(*protocol, &mut output)?;
                             }
                             return Ok(output);
                         }
@@ -169,12 +192,16 @@ impl ConnectionState {
 }
 
 pub async fn serve(
-    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    stream: impl AsyncRead + AsyncWrite + Unpin,
     limits: Limits,
     id: i64,
     store: Store,
 ) -> io::Result<()> {
     let _connection = store.connection();
+    let mut stream = crate::telemetry::Metered {
+        inner: stream,
+        metrics: store.metrics(),
+    };
     let mut state = ConnectionState::default();
     let mut decoder = Decoder::default();
     let mut input = BytesMut::with_capacity(8192);
@@ -256,6 +283,13 @@ pub async fn serve(
                 }
                 Ok(None) => break,
                 Err(reason) => {
+                    store.metrics().protocol_errors.inc();
+                    store.metrics().error_replies.inc();
+                    tracing::debug!(
+                        event = "protocol_error",
+                        connection_id = id,
+                        "invalid or over-limit RESP frame"
+                    );
                     Error(&format!("ERR Protocol error: {reason}"))
                         .encode(state.protocol, &mut output)?;
                     return stream.write_all(&output).await;

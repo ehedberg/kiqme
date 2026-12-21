@@ -8,8 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Set {
     buckets: BTreeMap<u64, BTreeSet<Vec<u8>>>,
     len: usize,
+    bytes: usize,
 }
 impl Set {
+    pub(crate) fn payload_bytes(&self) -> usize {
+        self.bytes
+    }
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -23,6 +27,7 @@ impl Set {
             .or_default()
             .insert(member.to_vec());
         self.len += usize::from(added);
+        self.bytes += usize::from(added) * member.len();
         added
     }
     pub(crate) fn contains(&self, member: &[u8]) -> bool {
@@ -37,6 +42,7 @@ impl Set {
         };
         let removed = bucket.remove(member);
         self.len -= usize::from(removed);
+        self.bytes -= usize::from(removed) * member.len();
         if bucket.is_empty() {
             self.buckets.remove(&hash);
         }

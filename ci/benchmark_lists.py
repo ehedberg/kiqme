@@ -78,16 +78,32 @@ class Server:
         if path is not None:
             command.extend(["--data", str(path)])
         self.process = subprocess.Popen(
-            command,
+            command, env={**os.environ, "RUST_LOG": "info"},
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         try:
-            if not select.select([self.process.stderr], [], [], 120)[0]:
-                raise TimeoutError("server did not become ready")
-            line = self.process.stderr.readline()
-            if not line.startswith(b"kiqme listening on "):
-                raise RuntimeError(f"startup failed: {line!r}")
-            port = int(line.rsplit(b":", 1)[1])
+            pending = b""
+            deadline = start + 120
+            port = None
+            while port is None:
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0 or not select.select([self.process.stderr], [], [], remaining)[0]:
+                    raise TimeoutError("server did not become ready")
+                chunk = os.read(self.process.stderr.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError("server exited before readiness")
+                pending += chunk
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    # Historical comparison binaries use the original startup line.
+                    if line.startswith(b"kiqme listening on "):
+                        port = int(line.rsplit(b":", 1)[1])
+                        break
+                    # Current default text logs have structured readiness fields.
+                    if b"event=\"listening\"" in line:
+                        address = next(field for field in line.split() if field.startswith(b"address="))
+                        port = int(address.rsplit(b":", 1)[1])
+                        break
             self.client = Client(port)
             assert self.client.request("PING") == b"PONG"
             self.start_ms = (time.perf_counter() - start) * 1000

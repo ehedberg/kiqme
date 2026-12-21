@@ -2,7 +2,7 @@ use crate::resp::Reply::{self, *};
 use std::collections::HashMap;
 
 #[derive(Clone, Default)]
-pub(crate) struct SortedSet(pub(crate) HashMap<Vec<u8>, f64>);
+pub(crate) struct SortedSet(HashMap<Vec<u8>, f64>, usize);
 const SYNTAX: Reply = Error("ERR syntax error");
 const FLOAT: Reply = Error("ERR value is not a valid float");
 const INTEGER: Reply = Error("ERR value is not an integer or out of range");
@@ -32,11 +32,27 @@ fn bound(b: &[u8]) -> Option<(f64, bool)> {
     Some((score(if exclusive { &b[1..] } else { b })?, exclusive))
 }
 impl SortedSet {
+    // Read-only access keeps every mutation behind the byte-accounting helpers.
+    pub(crate) fn entries(&self) -> &HashMap<Vec<u8>, f64> {
+        &self.0
+    }
+
+    pub(crate) fn insert(&mut self, member: Vec<u8>, score: f64) -> Option<f64> {
+        let size = member.len() + std::mem::size_of::<f64>();
+        let old = self.0.insert(member, score);
+        if old.is_none() {
+            self.1 += size;
+        }
+        old
+    }
+    pub(crate) fn remove(&mut self, member: &[u8]) -> Option<f64> {
+        let old = self.0.remove(member)?;
+        self.1 -= member.len() + std::mem::size_of::<f64>();
+        Some(old)
+    }
+
     pub(crate) fn payload_bytes(&self) -> usize {
-        self.0
-            .keys()
-            .map(|k| k.len() + std::mem::size_of::<f64>())
-            .sum()
+        self.1
     }
 
     pub(crate) fn scan(&self, scan: &crate::scan::Scan<'_>) -> Reply<'static> {
@@ -227,8 +243,7 @@ impl Write<'_> {
                     return Error("ERR resulting score is not a number (NaN)");
                 }
                 // Redis normalizes stored zero but preserves the result's sign.
-                set.0
-                    .insert(member.to_vec(), if result == 0.0 { 0.0 } else { result });
+                set.insert(member.to_vec(), if result == 0.0 { 0.0 } else { result });
                 Double(result)
             }
             Self::Add(a) => {
@@ -267,12 +282,12 @@ impl Write<'_> {
                         continue;
                     }
                     count += i64::from(old.is_none() || (ch && old != Some(n)));
-                    set.0.insert(p[1].to_vec(), if n == 0.0 { 0.0 } else { n });
+                    set.insert(p[1].to_vec(), if n == 0.0 { 0.0 } else { n });
                 }
                 Integer(count)
             }
             Self::Remove(a) => {
-                Integer(a.iter().filter(|&&m| set.0.remove(m).is_some()).count() as i64)
+                Integer(a.iter().filter(|&&m| set.remove(m).is_some()).count() as i64)
             }
             Self::PopMin(a) => {
                 let Some(count) = a
@@ -288,7 +303,7 @@ impl Write<'_> {
                     .take(count as usize)
                     .collect::<Vec<_>>();
                 for (member, _) in &rows {
-                    set.0.remove(member);
+                    set.remove(member);
                 }
                 Scored(rows)
             }
@@ -298,7 +313,7 @@ impl Write<'_> {
                     Err(error) => return error,
                 };
                 for (member, _) in &rows {
-                    set.0.remove(member);
+                    set.remove(member);
                 }
                 Integer(rows.len() as i64)
             }

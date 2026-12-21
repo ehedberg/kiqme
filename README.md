@@ -125,14 +125,14 @@ with the same 128 MiB/no-swap/two-CPU limits across both servers and persistence
 INFO identifies `server_name:kiqme` and the actual `kiqme_version`.
 `redis_version:7.0.0` is explicitly labeled as a Sidekiq minimum-version
 compatibility marker. It does not claim full Redis 7 compatibility. Uptime,
-connection counts and live keyspace counts are measured. Memory fields count
-logical dataset bytes (keys, values, hash fields and 8-byte scores), excluding
-allocator/container overhead, scripts, connection buffers and transaction
-queues. The memory peak is sampled on INFO calls, not every write. Persistent list bytes
-are logical dataset bytes on disk, not a measurement of resident payload memory.
+connection counts and live keyspace counts are measured. `used_memory` and
+`used_memory_peak` measure live process-wide global-allocator blocks and their
+allocation-event high-water mark. `used_memory_rss` reports OS resident memory;
+logical dataset bytes use `kiqme_dataset_logical_bytes` and
+`kiqme_dataset_logical_peak_bytes`. See the measurement boundaries below.
 There is no eviction. INFO reports whether redb persistence is enabled and
-whether durability is immediate or absent. INFO
-currently visits all stored entries even when selecting a narrow section.
+whether durability is immediate or absent. Only INFO Keyspace enumerates entries;
+INFO Memory reads maintained counters and OS statistics.
 
 Sorted-set ranges and pops currently sort all members in memory (O(n log n)).
 ZADD INCR/GT/LT and BYLEX are unsupported. HSCAN NOVALUES and
@@ -160,6 +160,108 @@ Transaction queues are limited to `--max-frame` aggregate request bytes and
 Expired keys are removed on access and
 by a one-second sweep. Blocked consumers check queues in argument order.
 Competing consumers have no guaranteed wake order.
+
+## Monitoring and logging
+
+```sh
+cargo run -- --metrics-bind 127.0.0.1:9121 --log-format json --slow-operation-ms 100
+curl http://127.0.0.1:9121/metrics
+```
+
+Prometheus HTTP exposition is opt-in through `--metrics-bind`. The listener
+has no authentication; choose an address reachable by your monitoring system.
+`GET /metrics` serves Prometheus text format. INFO remains available over RESP2/3.
+There is no OTLP export.
+
+Both interfaces use the same instrumentation for uptime, connections, blocked
+clients, network bytes, request counts, error replies, durable commits and slow
+operations. Prometheus additionally exposes execution and store-phase histograms.
+Command labels use a fixed vocabulary; unknown names become `UNKNOWN`. Keys,
+arguments, queue names and job payloads are excluded from labels and diagnostics.
+
+Requests are counted once when handled, including MULTI queueing; EXEC children
+are not counted again. A canceled BRPOP is counted once and has its own cancellation
+counter. `kiqme_request_errors_total` counts top-level RESP errors;
+`kiqme_error_replies_total` and INFO's `total_error_replies` also include EXEC
+child errors and protocol errors. These are execution observations, not counts of
+replies successfully delivered or writes acknowledged as durable. A failed commit
+increments `kiqme_storage_errors_total` and sets `kiqme_store_available` to zero.
+
+Memory measurements have separate meanings and lifetimes:
+
+| INFO field | Prometheus metric | Meaning |
+| --- | --- | --- |
+| `used_memory`, `allocator_allocated` | `kiqme_allocator_allocated_bytes` | Live bytes in process-wide Rust global-allocator blocks |
+| `used_memory_peak` | `kiqme_allocator_allocated_peak_bytes` | Allocator high-water mark since process start |
+| `used_memory_rss` | `kiqme_process_resident_memory_bytes` | Current OS-reported process RSS |
+| `kiqme_used_memory_rss_peak` | `kiqme_process_resident_memory_peak_bytes` | RSS high-water mark maintained by the OS |
+| `kiqme_dataset_logical_bytes` | `kiqme_dataset_logical_bytes` | Stored key/value bytes, including persistent list payload on disk |
+| `kiqme_dataset_logical_peak_bytes` | `kiqme_dataset_logical_peak_bytes` | Largest logical dataset at a command boundary since store initialization |
+
+The executable retains the System allocator and wraps allocation, zeroed allocation,
+reallocation and deallocation with atomic accounting. Linux (glibc/musl) and Apple
+platforms use native usable-block sizes, including size-class rounding. Other targets
+count requested allocation sizes; `kiqme_memory_measurement` and the Prometheus
+`kiqme_allocator_info` label identify the source. Allocator bytes include Rust
+collections, connection buffers, transactions, telemetry and redb cache allocations.
+They exclude retained free arena pages, allocator metadata outside the live blocks,
+stacks, mapped files and allocations that bypass Rust's global allocator. **RSS is
+separate** and can remain high after jobs drain and their allocations are freed.
+
+Linux reads the kernel's VmRSS/VmHWM counters from `/proc/self/status`; Apple platforms
+use Mach task resident size and maximum resident size. RSS has the OS's accounting
+precision, rather than being an allocator estimate. If unavailable, RSS fields are
+omitted and `kiqme_rss_available` / `kiqme_process_rss_available` are zero.
+
+Allocator peaks update on allocation events; RSS peaks come from the OS. Logical
+bytes and their peak update on command mutations, including EXEC children, using
+cached collection byte counts. These peaks require neither monitoring reads nor
+`--metrics-bind`. Allocator/RSS peaks have process lifetime; logical peaks have
+store lifetime and are initialized from recovered data, not persisted history.
+Realloc backend-internal temporary storage is outside the global-allocator counters.
+
+Logical bytes exclude all container/allocator overhead. They include expired values
+until access or the expiry sweep reclaims them, and peak tracking includes states
+later rolled back after storage failure. Current logical bytes are restored on
+rollback. A drained queue can correctly leave 13 logical bytes (`queues` plus
+`default`), while allocator/RSS usage and the retained peaks remain much larger.
+
+Only live keyspace counts (`kiqme_keys`, `kiqme_expiring_keys`) are sampled, at startup
+and every 15 seconds when metrics are enabled, and on INFO Keyspace. Sampling holds
+store/database locks and can delay commands with many keys; it does not traverse
+collection contents or perform writes. `kiqme_keyspace_sample_timestamp_seconds`
+exposes freshness (zero means no sample has completed). HTTP scrapes take no database
+locks. Live keyspace counts across databases are not snapshots of concurrent memory
+writes. Failed stores stop background keyspace sampling.
+
+`kiqme_request_execution_seconds` measures execution and reply encoding, excluding
+execution-gate waits, durable commits, writer admission and socket I/O. EXEC includes
+its children's execution; BRPOP sums completed queue checks and excludes encoding.
+Intentional producer waits have a separate `kiqme_blocking_wait_seconds` histogram
+and do not trigger slow-operation logs. `kiqme_operation_seconds{phase="gate"}`
+measures execution-gate acquisition, `phase="writer_queue"` measures persistent
+admission/scheduling, and `phase="commit"` measures redb's durable finish. These
+measurements are not an end-to-end client latency histogram; execution in a group
+can precede its shared commit, and phases can overlap across requests.
+
+Logs go to stderr. `--log-format text` is the default; `json` emits one structured
+JSON event per line. `RUST_LOG` controls levels (default `info`). Startup events
+include version, storage mode, bind address, limits and startup/recovery duration.
+Storage failures are errors; routine disconnect/protocol diagnostics are debug
+level. Repeated expiry failures are logged once until recovery.
+
+`--slow-operation-ms` defaults to 100; zero disables slow detection. Requests,
+gate waits, writer queue waits and commits crossing the threshold increment
+`kiqme_slow_operations_total`. At most one slow event is logged per second per
+store, with suppressed events counted in `kiqme_slow_logs_suppressed_total`.
+Logs identify the phase, fixed command name (when applicable), elapsed time and
+error outcome. Command diagnostics contain no request arguments.
+
+The executable uses a bounded, nonblocking log writer (1,024 queued lines), so a
+slow stderr consumer cannot stall writes. Full queues drop logs; the cumulative
+`kiqme_log_lines_dropped` gauge is refreshed by the one-second maintenance loop.
+Abrupt termination can lose buffered logs. This does not add graceful shutdown
+or distributed tracing.
 
 ## Running and testing
 
@@ -200,6 +302,7 @@ per request and 65536 arguments. CLI connection admission defaults to 128; use
 `--max-connections` to change it. Override request limits with `--max-frame`
 (bytes) and `--max-args`, and storage caching with `--cache-bytes`. The capacity
 test image uses a 1 MiB frame limit and eight connections. Run the separate loopback tests with
+`cargo test --lib monitoring::tests -- --ignored` and
 `cargo test --test resp -- --ignored` and
 `cargo test --test persistence -- --ignored` and
 `cargo test --test resource_limits -- --ignored`.

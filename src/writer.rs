@@ -12,6 +12,7 @@ type Value = Box<dyn Any + Send>;
 type Operation = Box<dyn FnOnce(&Commands<'_>) -> io::Result<Value> + Send>;
 struct Work {
     bytes: usize,
+    submitted: Instant,
     operation: Operation,
     reply: oneshot::Sender<io::Result<Value>>,
     _permit: OwnedSemaphorePermit,
@@ -54,14 +55,22 @@ impl Writer {
                     batch.retain(|work| !work.reply.is_closed());
                     let Some(shared) = store.upgrade() else { break };
                     let store = Store(shared);
+                    // Retain every response sender until after releasing the Store,
+                    // even when a failed store rejects the group before dispatch.
                     let mut replies = Vec::new();
+                    let mut operations = Vec::new();
+                    for work in batch {
+                        store
+                            .metrics()
+                            .phase("writer_queue", work.submitted.elapsed());
+                        replies.push((work.reply, work._permit));
+                        operations.push(work.operation);
+                    }
                     let result = store.with_commands(true, |commands| {
-                        let mut values = Vec::new();
-                        for work in batch {
-                            replies.push((work.reply, work._permit));
-                            values.push((work.operation)(commands)?);
-                        }
-                        Ok(values)
+                        operations
+                            .into_iter()
+                            .map(|operation| operation(commands))
+                            .collect::<io::Result<Vec<_>>>()
                     });
                     // Do not retain the database lock while idle or during response delivery.
                     drop(store);
@@ -95,6 +104,7 @@ impl Writer {
         bytes: usize,
         operation: impl FnOnce(&Commands<'_>) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
+        let submitted = Instant::now();
         let permit = self
             .budget
             .clone()
@@ -105,6 +115,7 @@ impl Writer {
         self.sender
             .send(Work {
                 bytes,
+                submitted,
                 operation: Box::new(move |commands| Ok(Box::new(operation(commands)?))),
                 reply,
                 _permit: permit,

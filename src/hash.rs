@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 // Field order is unspecified by Redis. A tree keeps replies deterministic and
 // preserves arbitrary binary field/value bytes without a separate sort.
 #[derive(Clone, Default)]
-pub(crate) struct Hash(pub(crate) BTreeMap<Vec<u8>, Vec<u8>>);
+pub(crate) struct Hash(BTreeMap<Vec<u8>, Vec<u8>>, usize);
 
 pub(crate) fn arity(cmd: &[u8], n: usize) -> Option<bool> {
     Some(match cmd {
@@ -48,8 +48,28 @@ pub(crate) fn input_error(cmd: &[u8], a: &[&[u8]]) -> Option<Reply<'static>> {
 }
 use crate::command::integer;
 impl Hash {
+    // Read-only access keeps every mutation behind the byte-accounting helpers.
+    pub(crate) fn entries(&self) -> &BTreeMap<Vec<u8>, Vec<u8>> {
+        &self.0
+    }
+
+    pub(crate) fn insert(&mut self, field: Vec<u8>, value: Vec<u8>) -> Option<Vec<u8>> {
+        self.1 += field.len() + value.len();
+        let len = field.len();
+        let old = self.0.insert(field, value);
+        if let Some(old) = &old {
+            self.1 -= len + old.len();
+        }
+        old
+    }
+    pub(crate) fn remove(&mut self, field: &[u8]) -> Option<Vec<u8>> {
+        let value = self.0.remove(field)?;
+        self.1 -= field.len() + value.len();
+        Some(value)
+    }
+
     pub(crate) fn payload_bytes(&self) -> usize {
-        self.0.iter().map(|(k, v)| k.len() + v.len()).sum()
+        self.1
     }
 
     pub(crate) fn scan(&self, scan: &crate::scan::Scan<'_>) -> Reply<'static> {
@@ -137,26 +157,21 @@ impl Write<'_> {
             Self::Set { pairs, legacy } => {
                 let mut added = 0;
                 for [field, value] in pairs.as_chunks::<2>().0 {
-                    added += i64::from(hash.0.insert(field.to_vec(), value.to_vec()).is_none());
+                    added += i64::from(hash.insert(field.to_vec(), value.to_vec()).is_none());
                 }
                 if legacy { Simple("OK") } else { Integer(added) }
             }
             Self::SetNx(field, value) => {
-                use std::collections::btree_map::Entry;
-                match hash.0.entry(field.to_vec()) {
-                    Entry::Occupied(_) => Integer(0),
-                    Entry::Vacant(entry) => {
-                        entry.insert(value.to_vec());
-                        Integer(1)
-                    }
+                if hash.0.contains_key(field) {
+                    Integer(0)
+                } else {
+                    hash.insert(field.to_vec(), value.to_vec());
+                    Integer(1)
                 }
             }
-            Self::Delete(fields) => Integer(
-                fields
-                    .iter()
-                    .filter(|&&f| hash.0.remove(f).is_some())
-                    .count() as i64,
-            ),
+            Self::Delete(fields) => {
+                Integer(fields.iter().filter(|&&f| hash.remove(f).is_some()).count() as i64)
+            }
             Self::Increment { field, delta } => {
                 let Some(old) = hash.0.get(field).map_or(Some(0), |v| integer(v)) else {
                     return Error("ERR hash value is not an integer");
@@ -164,7 +179,7 @@ impl Write<'_> {
                 let Some(n) = old.checked_add(delta) else {
                     return Error("ERR increment or decrement would overflow");
                 };
-                hash.0.insert(field.to_vec(), n.to_string().into_bytes());
+                hash.insert(field.to_vec(), n.to_string().into_bytes());
                 Integer(n)
             }
         }

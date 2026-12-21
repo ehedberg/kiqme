@@ -20,7 +20,10 @@ fn connection_limit_waits_and_releases_on_disconnect() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_kiqme"))
+            .env("RUST_LOG", "info")
             .args([
+                "--log-format",
+                "json",
                 "--bind",
                 "127.0.0.1:0",
                 "--max-connections",
@@ -36,12 +39,15 @@ fn connection_limit_waits_and_releases_on_disconnect() {
             .spawn()
             .unwrap(),
     );
-    let mut line = String::new();
-    BufReader::new(server.0.stderr.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line.trim().strip_prefix("kiqme listening on ").unwrap();
-    let mut first = TcpStream::connect(addr).unwrap();
+    let addr = BufReader::new(server.0.stderr.take().unwrap())
+        .lines()
+        .find_map(|line| {
+            let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            (event["fields"]["event"] == "listening")
+                .then(|| event["fields"]["address"].as_str().unwrap().to_owned())
+        })
+        .expect("server never became ready");
+    let mut first = TcpStream::connect(&addr).unwrap();
     first
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -50,7 +56,7 @@ fn connection_limit_waits_and_releases_on_disconnect() {
     let mut pong = [0; 7];
     first.read_exact(&mut pong).unwrap();
     assert_eq!(&pong, b"+PONG\r\n");
-    let mut second = TcpStream::connect(addr).unwrap();
+    let mut second = TcpStream::connect(&addr).unwrap();
     second
         .set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();

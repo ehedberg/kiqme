@@ -7,6 +7,7 @@ pub(super) struct Keyspace<'a, 's> {
     raw: &'a mut HashMap<Data, Entry>,
     pub(super) commands: &'a Commands<'s>,
     db: usize,
+    touched: HashMap<Data, u64>,
 }
 impl<'a, 's> Keyspace<'a, 's> {
     pub(super) fn new(
@@ -14,9 +15,22 @@ impl<'a, 's> Keyspace<'a, 's> {
         commands: &'a Commands<'s>,
         db: usize,
     ) -> Self {
-        Self { raw, commands, db }
+        Self {
+            raw,
+            commands,
+            db,
+            touched: HashMap::new(),
+        }
     }
     fn record(&mut self, key: &[u8]) {
+        if !self.touched.contains_key(key) {
+            self.touched.insert(
+                key.to_vec(),
+                self.raw
+                    .get(key)
+                    .map_or(0, |entry| entry.payload_bytes(key)),
+            );
+        }
         self.commands.record(self.db, key, self.raw);
     }
     pub(super) fn get_mut(&mut self, key: &[u8]) -> Option<&mut Entry> {
@@ -120,6 +134,7 @@ impl<'a, 's> Keyspace<'a, 's> {
         if self.commands.store.is_persistent() {
             return self.disk_list(key, crate::command::Access::Write(operation));
         }
+        self.record(key);
         let mut empty = Entry::new(Value::List(Default::default()));
         let mut missing = false;
         let entry = match self.raw.get_mut(key) {
@@ -141,6 +156,24 @@ impl<'a, 's> Keyspace<'a, 's> {
             self.raw.insert(key.to_vec(), empty);
         }
         reply
+    }
+}
+impl Drop for Keyspace<'_, '_> {
+    fn drop(&mut self) {
+        if self.touched.is_empty() {
+            return;
+        }
+        let before = self.touched.values().sum();
+        let after = self
+            .touched
+            .keys()
+            .map(|key| {
+                self.raw
+                    .get(key)
+                    .map_or(0, |entry| entry.payload_bytes(key))
+            })
+            .sum();
+        self.commands.metrics().dataset_change(before, after);
     }
 }
 impl Deref for Keyspace<'_, '_> {
@@ -190,11 +223,11 @@ mod tests {
             },
         );
         // Generic replacement must remove any direct list elements at commit.
-        keys.get_mut(b"q").unwrap().value = Value::Hash(crate::hash::Hash(BTreeMap::from([(
-            b"field".to_vec(),
-            b"value".to_vec(),
-        )])));
+        let mut replacement = crate::hash::Hash::default();
+        replacement.insert(b"field".to_vec(), b"value".to_vec());
+        keys.get_mut(b"q").unwrap().value = Value::Hash(replacement);
         keys.purge();
+        drop(keys);
         drop(raw);
         let mut raw = store.0.databases[1].keys.lock().unwrap();
         Keyspace::new(&mut raw, commands, 1).clear();
@@ -241,7 +274,7 @@ mod tests {
                     matches!(&after[0][b"updated".as_slice()].value,Value::String(value) if value==b"changed")
                 );
                 assert!(
-                    matches!(&after[0][b"q".as_slice()].value,Value::Hash(hash) if hash.0[b"field".as_slice()]==b"value")
+                    matches!(&after[0][b"q".as_slice()].value,Value::Hash(hash) if hash.entries()[b"field".as_slice()]==b"value")
                 );
                 assert!(after[0].contains_key(b"vacant".as_slice()));
                 assert!(after[0].contains_key(b"inserted".as_slice()));

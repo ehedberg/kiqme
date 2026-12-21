@@ -343,7 +343,8 @@ fn data_flag_recovers_after_sigkill_of_the_real_server() {
     fn start(path: &Path) -> (Server, TcpStream) {
         let mut server = Server(
             Command::new(env!("CARGO_BIN_EXE_kiqme"))
-                .args(["--bind", "127.0.0.1:0", "--data"])
+                .args(["--bind", "127.0.0.1:0", "--log-format", "json", "--data"])
+                .env("RUST_LOG", "info")
                 .arg(path)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
@@ -355,7 +356,9 @@ fn data_flag_recovers_after_sigkill_of_the_real_server() {
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines() {
                 let line = line.unwrap();
-                if let Some(addr) = line.strip_prefix("kiqme listening on ") {
+                let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if event["fields"]["event"] == "listening" {
+                    let addr = event["fields"]["address"].as_str().unwrap();
                     tx.send(addr.parse::<SocketAddr>().unwrap()).unwrap();
                     break;
                 }
