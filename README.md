@@ -25,6 +25,35 @@ verification. See [startup measurements and cache tuning](docs/startup-benchmark
 list data through SIGKILL, recovery and a checked drain using a bounded profile.
 See [storage design, format and limits](docs/storage.md). Authentication is opt-in; see below.
 
+## On-demand backups
+
+On Unix, start a persistent server with a nonempty snapshot path. After the server
+reports ready, send SIGUSR1 to that process only. **Without this option SIGUSR1
+can terminate the server.**
+
+```sh
+./target/release/kiqme --data live.redb --snapshot-dir ./backups &
+pid=$!
+# Once ready, request a snapshot
+kill -USR1 "$pid"
+```
+
+Each completed backup appears as a new `backups/kiqme-<unix-nanoseconds>.redb`
+file. The server logs `snapshot_complete` after syncing the directory or
+`snapshot_failed` if publication fails. A `snapshot_published_unsynced` warning
+means the file is visible but its directory entry may be lost on power failure.
+Requests received during database recovery wait for it to finish. Requests run
+one at a time and repeated signals may coalesce. Allow space for a full
+copy and extra live database growth while writes continue. Protect the files
+like production data and manage retention yourself.
+
+To restore, stop workers and the old server, copy a completed snapshot to a
+fresh path, then start the same kiqme version with `--data` pointing to that
+copy. All logical databases reflect one committed point when the background
+read starts. Expiration clocks keep running. Jobs popped before that point
+are absent, jobs processed since then may replay, and later enqueues are lost.
+Review scheduled jobs and retries before restarting workers.
+
 ## Regular throughput benchmarks
 
 Use [redis-performance/sidekiq-benchmark](https://github.com/redis-performance/sidekiq-benchmark)

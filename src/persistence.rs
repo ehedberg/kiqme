@@ -1,5 +1,5 @@
 mod startup;
-use crate::store::{Data, Entry, Value};
+use crate::store::{Data, Entry, SnapshotStatus, Value};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -34,6 +34,63 @@ fn invalid() -> io::Error {
     )
 }
 impl Persistence {
+    pub(crate) fn snapshot(
+        &self,
+        path: &Path,
+        mut after_batch: impl FnMut(),
+    ) -> io::Result<SnapshotStatus> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        #[cfg(unix)]
+        let directory = std::fs::File::open(parent)?;
+        let temp = tempfile::NamedTempFile::new_in(parent)?;
+        let mut builder = redb::Database::builder();
+        builder.set_cache_size(crate::store::Store::DEFAULT_CACHE_BYTES);
+        let target = builder
+            .create_with_backend(redb::backends::FileBackend::new(
+                temp.as_file().try_clone()?,
+            ))
+            .map_err(error)?;
+        // Keep a single source view across tables and destination commits.
+        let read = self.db.begin_read().map_err(error)?;
+        let mut write = target.begin_write().map_err(error)?;
+        write
+            .open_table(SCHEMA)
+            .map_err(error)?
+            .insert(0, VERSION)
+            .map_err(error)?;
+        let mut bytes = 0;
+        for definition in [RECORDS, crate::disk_list::ELEMENTS] {
+            let source = read.open_table(definition).map_err(error)?;
+            let mut table = write.open_table(definition).map_err(error)?;
+            for row in source.iter().map_err(error)? {
+                let (key, value) = row.map_err(error)?;
+                table.insert(key.value(), value.value()).map_err(error)?;
+                bytes += key.value().len() + value.value().len();
+                if bytes >= 8 * 1024 * 1024 {
+                    drop(table);
+                    write.commit().map_err(error)?;
+                    after_batch();
+                    write = target.begin_write().map_err(error)?;
+                    table = write.open_table(definition).map_err(error)?;
+                    bytes = 0;
+                }
+            }
+        }
+        write.commit().map_err(error)?;
+        drop(read);
+        drop(target);
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(path).map_err(|e| e.error)?;
+        #[cfg(unix)]
+        if let Err(error) = directory.sync_all() {
+            return Ok(SnapshotStatus::DirectorySyncFailed(error));
+        }
+        Ok(SnapshotStatus::Synced)
+    }
+
     pub(crate) fn open(path: &Path, cache_bytes: usize) -> io::Result<(Self, Databases)> {
         let mut builder = redb::Database::builder();
         builder.set_cache_size(cache_bytes);

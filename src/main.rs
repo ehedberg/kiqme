@@ -18,6 +18,8 @@ async fn main() -> std::process::ExitCode {
 async fn run() -> io::Result<std::process::ExitCode> {
     let mut limits = Limits::default();
     let mut data = None;
+    #[cfg(unix)]
+    let mut snapshot_dir: Option<std::path::PathBuf> = None;
     let mut password = env::var_os("KIQME_PASSWORD");
     let mut username = "default".to_string();
     let mut metrics_addr = None;
@@ -35,8 +37,13 @@ async fn run() -> io::Result<std::process::ExitCode> {
                 return Ok(std::process::ExitCode::SUCCESS);
             }
             "-h" | "--help" => {
+                let snapshot = if cfg!(unix) {
+                    " [--snapshot-dir DIR]"
+                } else {
+                    ""
+                };
                 println!(
-                    "Usage: kiqme [--bind HOST:PORT] [--requirepass PASSWORD] [--username USER] [--max-frame BYTES] [--max-args COUNT] [--data PATH] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS]"
+                    "Usage: kiqme [--bind HOST:PORT] [--requirepass PASSWORD] [--username USER] [--max-frame BYTES] [--max-args COUNT] [--data PATH{snapshot}] [--cache-bytes BYTES] [--max-connections COUNT] [--metrics-bind HOST:PORT] [--log-format text|json] [--slow-operation-ms MS]"
                 );
                 return Ok(std::process::ExitCode::SUCCESS);
             }
@@ -54,6 +61,15 @@ async fn run() -> io::Result<std::process::ExitCode> {
                     .next()
                     .and_then(|s| s.parse::<u64>().ok())
                     .ok_or_else(invalid)?
+            }
+            #[cfg(unix)]
+            "--snapshot-dir" => {
+                snapshot_dir = Some(
+                    args.next()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(invalid)?
+                        .into(),
+                )
             }
             "--data" => data = Some(args.next().ok_or_else(invalid)?),
             "--bind" => addr = args.next().ok_or_else(invalid)?,
@@ -115,6 +131,8 @@ async fn run() -> io::Result<std::process::ExitCode> {
         auth,
         limits,
         data,
+        #[cfg(unix)]
+        snapshot_dir,
         cache_bytes,
         max_connections,
         addr,
@@ -135,6 +153,8 @@ struct ServerConfig {
     auth: Arc<Authentication>,
     limits: Limits,
     data: Option<String>,
+    #[cfg(unix)]
+    snapshot_dir: Option<std::path::PathBuf>,
     cache_bytes: usize,
     max_connections: usize,
     addr: String,
@@ -149,12 +169,27 @@ async fn run_server(
         auth,
         limits,
         data,
+        #[cfg(unix)]
+        snapshot_dir,
         cache_bytes,
         max_connections,
         addr,
         metrics_addr,
         slow_ms,
     } = config;
+    // Subscribe before recovery so a request during integrity checks stays pending.
+    #[cfg(unix)]
+    let snapshots = if let Some(dir) = snapshot_dir {
+        use tokio::signal::unix::{SignalKind, signal};
+        if data.is_none() {
+            return Err(io::Error::other("--snapshot-dir requires --data"));
+        }
+        let requests = signal(SignalKind::user_defined1())?;
+        std::fs::create_dir_all(&dir)?;
+        Some((dir, requests))
+    } else {
+        None
+    };
     let startup = std::time::Instant::now();
     tracing::info!(
         event = "starting",
@@ -169,6 +204,37 @@ async fn run_server(
     } else {
         kiqme::store::Store::default()
     };
+    #[cfg(unix)]
+    if let Some((dir, mut requests)) = snapshots {
+        use kiqme::store::SnapshotStatus;
+        let source = store.clone();
+        tokio::spawn(async move {
+            while requests.recv().await.is_some() {
+                let store = source.clone();
+                let stamp = std::time::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_nanos();
+                let path = dir.join(format!("kiqme-{stamp}.redb"));
+                let dest = path.clone();
+                match tokio::task::spawn_blocking(move || store.snapshot(dest))
+                    .await
+                    .map_err(io::Error::other)
+                    .and_then(|r| r)
+                {
+                    Ok(SnapshotStatus::DirectorySyncFailed(error)) => {
+                        tracing::warn!(event="snapshot_published_unsynced", path=%path.display(), %error, "snapshot published but directory sync failed")
+                    }
+                    Ok(SnapshotStatus::Synced) => {
+                        tracing::info!(event="snapshot_complete", path=%path.display(), "snapshot saved")
+                    }
+                    Err(error) => {
+                        tracing::error!(event="snapshot_failed", path=%path.display(), %error, "snapshot failed")
+                    }
+                }
+            }
+        });
+    }
     store.set_slow_operation_ms(slow_ms);
     let listener = TcpListener::bind(addr).await?;
     if let Some(addr) = metrics_addr {

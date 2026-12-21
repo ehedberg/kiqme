@@ -701,3 +701,79 @@ fn prototype_rejects_schema_one_without_migrating_it() {
         1
     );
 }
+
+#[tokio::test]
+async fn snapshot_restores_committed_queues_and_deadlines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.redb");
+    assert!(Store::default().snapshot(&path).is_err());
+    let store = Store::open(dir.path().join("live.redb")).unwrap();
+    let (mut c, task) = connect(&store);
+    send(
+        &mut c,
+        "SELECT 2\nMULTI\nRPUSH q a b\nSET k old EX 600\nEXEC\nMULTI\nLPOP q\nSET k new",
+    )
+    .await;
+    expect(
+        &mut c,
+        b"+OK\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:2\r\n+OK\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n",
+    )
+    .await;
+    assert!(matches!(
+        store.snapshot(&path).unwrap(),
+        kiqme::store::SnapshotStatus::Synced
+    ));
+    send(&mut c, "EXEC").await;
+    expect(&mut c, b"*2\r\n$1\r\na\r\n+OK\r\n").await;
+    assert_eq!(
+        store.snapshot(&path).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    close(c, task).await;
+    let restored = Store::open(path).unwrap();
+    let (mut c, task) = connect(&restored);
+    send(&mut c, "GET k\nSELECT 2\nLRANGE q 0 -1\nGET k\nTTL k").await;
+    expect(
+        &mut c,
+        b"$-1\r\n+OK\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n$3\r\nold\r\n:",
+    )
+    .await;
+    let ttl = timeout(Duration::from_secs(10), async {
+        let mut bytes = Vec::new();
+        loop {
+            let byte = c.read_u8().await.unwrap();
+            if byte == b'\r' {
+                assert_eq!(c.read_u8().await.unwrap(), b'\n');
+                break;
+            }
+            assert!(bytes.len() < 20);
+            bytes.push(byte);
+        }
+        std::str::from_utf8(&bytes).unwrap().parse::<i64>().unwrap()
+    })
+    .await
+    .unwrap();
+    assert!((100..=600).contains(&ttl), "unexpected restored TTL {ttl}");
+    close(c, task).await;
+}
+
+#[cfg(unix)]
+#[test]
+fn empty_snapshot_directory_is_rejected_before_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kiqme"))
+        .current_dir(dir.path())
+        .args([
+            "--data",
+            "live.redb",
+            "--snapshot-dir",
+            "",
+            "--bind",
+            "invalid",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid arguments"));
+    assert!(!dir.path().join("live.redb").exists());
+}

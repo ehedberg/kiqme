@@ -209,7 +209,14 @@ clone/diff touched collections, costing O(collection size) even when only one
 disk record changes. Large strings remain single records. Expiry sweeping
 examines cached key metadata. Startup loads non-list contents and list metadata;
 the redb integrity check still examines stored pages.
-There is no replication, backup command, migration tool, encryption or automatic
+[On-demand backups](../README.md#on-demand-backups) stream both records and
+list elements from one redb read transaction into a temporary schema-2 file.
+The destination commits in roughly 8 MiB batches (large records can exceed
+this) with a separate 16 MiB cache. The reader pins old pages until copying
+finishes. Only the closed, synced database is published without replacement.
+A crash can leave a temporary file. No Redis backup command is exposed.
+
+There is no replication, migration tool, encryption or automatic
 compaction. INFO labels engine/durability and reports logical dataset memory,
 not disk size or allocator usage.
 

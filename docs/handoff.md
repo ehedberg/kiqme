@@ -1,5 +1,12 @@
 # kiqme project handoff
 
+## On-demand snapshots
+
+Persistent Unix servers can opt into `--snapshot-dir DIR` and take an online
+backup with SIGUSR1. See [restore instructions](../README.md#on-demand-backups)
+and [storage design](storage.md). Include any future persistent tables in
+`Persistence::snapshot`. Scheduling and retention remain external.
+
 ## Checkpoint · December 18, 2026
 
 **Sidekiq compatibility suite is green.** Against a disposable kiqme server,

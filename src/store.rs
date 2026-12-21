@@ -199,7 +199,25 @@ impl Commands<'_> {
         self.store.execute(db, cmd, a, self)
     }
 }
+/// The file is visible in either case. A failed directory sync means the
+/// directory entry may be lost on power failure.
+#[derive(Debug)]
+#[must_use]
+pub enum SnapshotStatus {
+    Synced,
+    DirectorySyncFailed(io::Error),
+}
+
 impl Store {
+    /// Blocking point-in-time backup of committed data to a new file.
+    pub fn snapshot(&self, path: impl AsRef<Path>) -> io::Result<SnapshotStatus> {
+        self.0
+            .persistence
+            .as_ref()
+            .ok_or_else(|| io::Error::other("snapshot requires persistent storage"))?
+            .snapshot(path.as_ref(), || {})
+    }
+
     pub(crate) fn connection(&self) -> crate::info::Connection {
         self.0.info.connect()
     }
@@ -972,6 +990,38 @@ mod direct_list_tests {
         run(store, b"RPUSH", &[b"q", b"a", b"b", b"a"]);
         run(store, b"PEXPIRE", &[b"q", b"600000"]);
     }
+    #[test]
+    fn snapshot_keeps_one_view_across_batch_commits_and_list_elements() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("live.redb")).unwrap();
+        let path = dir.path().join("snapshot.redb");
+        seed(&store);
+        // This key sorts after q and forces a destination commit after list metadata.
+        let padding = vec![0; 8 * 1024 * 1024];
+        assert_eq!(run(&store, b"SET", &[b"padding", &padding]), b"+OK\r\n");
+        let mut batches = 0;
+        let status = store
+            .0
+            .persistence
+            .as_ref()
+            .unwrap()
+            .snapshot(&path, || {
+                batches += 1;
+                if batches == 1 {
+                    assert_eq!(run(&store, b"LPOP", &[b"q"]), b"$1\r\na\r\n");
+                }
+            })
+            .unwrap();
+        assert!(matches!(status, SnapshotStatus::Synced));
+        assert!(batches > 0);
+        assert_eq!(run(&store, b"LLEN", &[b"q"]), b":2\r\n");
+        let restored = Store::open(path).unwrap();
+        assert_eq!(
+            run(&restored, b"LRANGE", &[b"q", b"0", b"-1"]),
+            b"*3\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\na\r\n"
+        );
+    }
+
     #[test]
     fn direct_endpoint_and_ttl_before_images_contain_only_metadata() {
         let dir = tempfile::tempdir().unwrap();
