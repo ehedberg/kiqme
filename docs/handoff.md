@@ -642,3 +642,223 @@ million-request benchmark on fresh ext4 databases: persistent LPUSH
 797,448 → 798,085 req/s. The list performance improvements are preserved.
 [Individual results and methodology](list-journal-benchmark.md#mutation-boundary-refactor-follow-up)
 include the baseline source commit and ignored raw-log paths.
+
+**Direct redb-backed lists prototype · December 19, 2026.** Work is isolated on
+`codex/direct-redb-lists`, based on `56e853983a0137b0616aebedc99568dbd908afe8`.
+Persistent list payloads now live only in the shared `kiqme_list_elements` table;
+the cached keyspace retains length, byte count, endpoints, type and expiry.
+Memory mode keeps VecDeque. The old list payload journal/promotion path has been
+removed. Non-list values retain their working sets and before-image diffs.
+
+Commands lazily share one redb write transaction per writer group. Direct list
+reads see earlier writes; metadata and other value diffs join the same Immediate
+commit before acknowledgements. List storage/access failures are latched outside
+Redis command errors and fail the group/store closed. BRPOP waits remain outside
+the transaction/gate. Replacement, deletion, expiry and FLUSHDB remove element
+ranges in the active transaction. Metadata rollback uses small before-images;
+redb aborts payload changes.
+
+This is schema 2, with no migration/downgrade. Schema-1 files are rejected without
+migration; use fresh files when changing branches. Startup loads metadata and
+checks endpoints rather than rebuilding lists, but still runs redb's full page
+integrity check. Interior count/byte-total auditing is not implemented. Only
+list payloads can exceed the resident working set; all non-list contents and key
+metadata still load into RAM. The unchanged redb cache and reply/request buffers
+also use memory. No beyond-RAM or cold-cache experiment has been performed.
+
+LINDEX/LRANGE traverse from the nearer endpoint because stable positions can have
+holes after LREM. Middle pages therefore cost O(distance + returned elements)
+and hold the persistent execution gate, potentially delaying unrelated queues.
+LREM scans records and retains matching record keys before deleting them. Large
+list deletion/expiry still takes work proportional to the removed records.
+
+Validation: fmt, Clippy and 98 regular Rust tests pass, including new sparse-list,
+integer-boundary, binary, mixed-transaction, RESP2/3 and storage-access-failure
+coverage. The regular RESP suite includes real TCP framing; the separate actual
+CLI SIGKILL/restart test also passes. Both Ruby smokes and the full sibling suite
+pass against the baseline persistent server and the final prototype in both
+storage modes: each suite has 782 runs, 5656 assertions, zero failures/errors and
+two skips. The sibling checkout remains unchanged, including its existing t.out.
+
+The [matched benchmark report](direct-lists-benchmark.md) and
+[per-trial summaries](direct-lists-results.json) compare release binaries at
+1,000 / 100,000 / 1,000,000 jobs with 512-byte payloads and three alternating trials.
+The harness is `ci/benchmark_lists.py`; it measures process RSS, warm restart,
+single-command push/pop latency, pipeline-64 throughput and head/middle/tail
+pagination. A separate three-trial memory-mode comparison checks the deque path.
+Baseline/prototype binaries and full samples remain under ignored
+`target/direct-lists/`. The report documents cache/durability settings and the
+observed memory-versus-pagination tradeoff. No hosted CI or publication was run.
+
+At one million jobs, median loaded RSS is 1163 → 598 MiB (48.6% lower), warm
+restart 4670 → 2263 ms, and a middle 50-job page 0.305 → 113.244 ms. Pipeline-64
+LPUSH/RPOP throughput is 3.6% / 11.3% lower in that sample. After the mixed
+workload, RSS is 1171 → 906 MiB as the redb cache grows, so the saving depends on
+cache residency. A five-trial memory-mode follow-up reversed the initial sample's
+pop-throughput reduction; those timings do not establish a stable deque-path
+regression or improvement. Improving deep pagination/rank access is the most
+obvious next design experiment before considering this for main.
+
+**Actual Redis comparison · December 19, 2026.** The same saved prototype binary
+was compared with local Redis 8.12.2 / jemalloc 5.3.0 at one million 512-byte jobs,
+three sequential trials per mode. Modes: kiqme redb/memory, Redis AOF always,
+AOF everysec and persistence disabled. The adapter `ci/benchmark_redis_lists.py`
+reuses the original workload, verifies owned process IDs/configuration, disables
+Redis snapshots/automatic AOF rewrites, and performs a WAITAOF setup barrier
+before measuring AOF recovery. Existing Redis services are untouched.
+
+Against Redis AOF always (closest durable-before-reply policy), kiqme's median
+LPUSH/RPOP is 1.501 / 1.678 ms versus Redis 1.813 / 1.796 ms. Redis pipeline-64
+LPUSH/RPOP throughput is 2.52× / 1.39× higher; its middle 50-job page is about
+395× faster (0.286 versus 112.921 ms). Redis uses less RSS in this workload:
+550 versus 598 MiB loaded, 549 versus 906 MiB after the mixed workload. Warm
+restart is 1.77 versus 2.43 s with fresh unrewritten AOF setup logs. Redis everysec
+and no-persistence single writes are roughly 0.08 ms, with different durability.
+See [the report](redis-lists-benchmark.md) and [summaries](redis-lists-results.json)
+for tail latencies, per-trial values, settings and reproducible commands. Raw
+samples remain under ignored `target/direct-lists/redis-final/`.
+
+No Rust server code changed for this comparison. All five modes passed a reduced
+smoke and every response/recovered queue length was checked during the full runs.
+These are one-client, warm-cache samples, not maximum-capacity or beyond-RAM
+results. The memory-only modes are in the same general range; do not infer a
+universal server ranking from the client-limited pipeline rates.
+
+**Original capacity goal passed · December 19, 2026.** On
+`codex/direct-redb-lists`, the Docker capacity gate enqueued **10 GiB**
+(10,737,418,240 bytes) as **2,621,440 unique 4 KiB JSON jobs**, SIGKILLed the
+server, started a fresh container against the same file, and drained/verified
+all acknowledged jobs in FIFO order. Both phases enforced memory.max=128 MiB
+and memory.swap.max=0. No OOM events or OOM kills occurred. Peak server RSS was
+23.48 MiB enqueue / 24.28 MiB recovery-and-drain. The cgroup's filesystem cache
+was reclaimed at the limit; its recorded transient peaks are included in the
+report, including an enqueue peak of 128.50 MiB under kernel memory.max semantics.
+
+The full ladder passed fresh 64 MiB, 1 GiB and 10 GiB datasets. A separate
+512-byte-job case also passed: 524,288 jobs / 256 MiB. The verifier keeps an
+external fsynced ledger of ID, length and full-payload SHA-256, streams it during
+drain, rejects missing/duplicate/reordered/corrupted/truncated jobs, and checks
+both ledger exhaustion and an empty queue. Source payloads/ledgers are never
+loaded wholesale into memory. Docker settings and kernel counters are checked,
+not just process RSS. Image IDs/commands are recorded; newer invocations pin the
+resolved immutable image ID for both phases.
+
+The fix is a bounded storage/work profile: redb cache defaults to **16 MiB**
+(`--cache-bytes`, `Store::open_with_cache`), writer admission **4 MiB**, group
+byte target **512 KiB**, per-connection envelope target **256 KiB** / 64 commands.
+CLI connection admission defaults to 128, acquiring a semaphore before accept;
+`--max-connections` overrides it. The test image uses eight connections, a 1 MiB
+frame/transaction-byte limit, 4096 args/queued commands and MALLOC_ARENA_MAX=2.
+This is a tested list enqueue/recovery/drain profile, not a global allocator
+quota for arbitrary commands. Non-list values and all key metadata still reside
+in RAM; unbounded LRANGE replies or many queues can exceed the budget.
+
+[The capacity report](memory-capacity.md) and
+[checked-in evidence](memory-capacity-results.json) include reproduction,
+settings, timing, memory curves, ledger digests and exit states. Raw datasets,
+ledgers and logs remain under ignored `target/memory-capacity/`. The full stage
+took 423.5 s enqueue, 559.4 s restart-to-ready and 238.3 s drain on this machine.
+Full integrity verification remains enabled; recovery time is still proportional
+to database size. The local measured ladder used a 600 s startup watchdog; the
+harness now defaults to 1800 s for slower CI/storage, with the same memory limits.
+An initial run was stopped by a Docker-forwarder readiness bug, fixed before
+repeating the complete successful ladder from fresh files. Earlier prototype and
+Redis benchmark reports describe the saved 1 GiB-cache binary, not this profile.
+
+Validation: fmt, Clippy, 98 regular Rust tests, the separate actual CLI SIGKILL
+recovery test, the new actual CLI connection-admission TCP test and four Python
+verifier failure-case tests pass. Both Ruby smokes/full Sidekiq suites pass in
+normal memory and persistent modes: each has 782 runs, 5656 assertions, zero
+failures/errors and two skips. The capacity runner's final immutable-image and
+watchdog changes also passed a fresh 8 MiB smoke. Hosted CI has not been run.
+CI now runs a 256 MiB capacity smoke on normal events; manual workflow dispatch
+with `full_capacity=true` runs the entire ladder under the same 128 MiB limit.
+
+## Faster bounded-memory recovery (December 19, 2026)
+
+On `codex/direct-redb-lists`, startup read coalescing reduces the full 10 GiB
+SIGKILL recovery from 559.4 s to 137.3 s (4.07×). The final build recovered and
+drained all 2,621,440 acknowledged 4 KiB jobs against the external payload digest
+ledger under memory.max=128 MiB, memory.swap.max=0, with no OOM events/kills.
+Peak server RSS was 26.04 MiB during recovery/drain. A separate native same-volume
+rerun measured 132.3 s and also verified every job. The final trial uses an
+immutable unclean snapshot copy; its 141 s preparation copy is excluded from
+startup. Full provenance and this distinction are in
+[startup-benchmark.md](startup-benchmark.md) and
+[startup-results.json](startup-results.json).
+
+A matched 1 GiB cache sweep found 8/16/32 MiB all near 57 s, and 64 MiB near
+63 s. Keep the existing configurable 16 MiB default (`--cache-bytes`,
+`Store::open_with_cache`). The improvement instead wraps native FileBackend
+reads during open in eight 256 KiB windows, released before normal execution.
+Full integrity checking and allocator traversal remain enabled. Writes, resizes,
+syncs, close and all locking methods retain native behavior; writes/resizes
+invalidate windows even on failure. This assumes ExclusiveWriter mode. Recovery
+still scans the database and remains proportional to its size.
+
+Six backend tests cover byte equality/read reduction, bounded allocation and EOF
+reuse, invalidation, speculative-read fallback, write/sync failures, native lock
+release and corruption rejection. Validation passed fmt, Clippy, 104 regular Rust
+tests, separate CLI recovery/connection tests and four Python verifier tests.
+Both Ruby smokes/full Sidekiq suites pass in persistent and memory modes (782
+runs, 5656 assertions, zero failures/errors, two skips each). The final allocation
+bound guard also passed all Rust checks and the complete 10 GiB recovery/drain.
+The capacity runner's new cache override passed a separate 32 MiB-cache crash
+smoke. Hosted CI has not been run.
+
+`ci/benchmark_startup.py` supports cache sweeps, repeated byte-identical crash
+snapshots and optional full verified drains. It retains the source/ledger and
+removes completed trial copies. Final raw evidence/source are under ignored
+`target/startup/full10g-final/`; original backend cache comparisons remain under
+`target/startup/cache-screen/` and `baseline-confirm/`. The original capacity
+report remains historical evidence rather than being overwritten.
+
+## Standard Sidekiq protocol benchmark smoke (December 19, 2026)
+
+Adopt `redis-performance/sidekiq-benchmark` for regular Sidekiq queue-throughput
+comparisons; reproduction is in README. The locally available image
+`sha256:f1b0d6e690af7088524961eb566e2abc63138beb86635b14bfdf2e4258c4221d`
+ran successfully against the release binary at 7f3a741 in native memory and
+persistent modes. Each mode completed 50,000 jobs at 10/50/100/200 workers, no
+errors/timeouts, and 50,000 latency samples per trial. Commands and raw tool
+results are retained in [sidekiq-benchmark-smoke.json](sidekiq-benchmark-smoke.json).
+Use the image ID in that JSON as authoritative provenance.
+
+These are compatibility/performance smokes, not isolated comparisons: another
+benchmark container was active on the host, there was one trial per worker
+count, no warmup and no server cgroup limit. Native servers used 512 connection
+admission to accommodate 200 workers and fresh disposable database files. The
+reported jobs/s covers worker drain, excluding prefill; job latency includes
+queue waiting. Automatic redis-7.0.0 labels reflect kiqme's INFO compatibility
+version; pass an explicit --tag in future runs. This benchmark uses Rust
+Sidekiq-protocol workers and omits some Ruby metrics housekeeping. Keep the Ruby
+suite, command microbenchmarks and crash/capacity gates for their separate roles.
+
+## Matched Sidekiq benchmark versus Redis (December 19, 2026)
+
+The standard Sidekiq protocol benchmark now has a matched Docker runner,
+`ci/benchmark_sidekiq.py`. Three rotated/reversed passes compare memory and
+persistent kiqme with Redis 8.12.2 without persistence, AOF always and AOF
+everysec. All servers get 128 MiB/no swap/two CPU quota; the benchmark client is
+outside that budget. Every concurrency trial has 50,000 small jobs, one queue,
+no warmup, and 10/50/100/200 workers in that fixed order. All 60 trials completed
+with zero errors/timeouts and matching latency counts; final queues were empty.
+
+Median jobs/s at 200 workers: kiqme memory 67,087 versus Redis memory 42,940;
+kiqme redb 37,258 versus Redis AOF always 32,050 and everysec 41,244. Durable
+kiqme is 16% ahead at 200 workers, nearly tied at 100, behind at 50 and ahead at
+10. These are short worker-drain trials, excluding prefill; they do not establish
+maximum throughput, production-wide superiority or crash-survival guarantees.
+Job latency includes queue waiting/prefill aging and was higher for durable
+kiqme (p50/p99 2329/3330 ms versus Redis always 1630/1725 ms at 200 workers).
+
+[The report](sidekiq-redis-benchmark.md) and [complete results](sidekiq-redis-results.json)
+record all samples, settings, immutable image IDs, limits and commands. The
+source kiqme image is unchanged from the final-v2 startup run. Redis snapshots
+and automatic AOF rewrites were disabled; CONFIG values are verified. No other
+containers were running at launch, and builds/tests waited until completion.
+Host caches remain warm and payloads fit Redis RAM, so the separate 10 GiB
+capacity gate remains essential. Raw reports/logs/storage are in ignored
+`target/sidekiq-redis-matched-v2/`; the interrupted initial setup is excluded.
+Validation after the benchmark: cargo fmt --check, Clippy with warnings denied,
+all regular Rust tests and Python compilation passed. No server code changed.

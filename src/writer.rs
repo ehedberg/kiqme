@@ -20,7 +20,10 @@ pub(crate) struct Writer {
     sender: mpsc::Sender<Work>,
     budget: Arc<Semaphore>,
 }
-const BUDGET: usize = 64 * 1024 * 1024;
+// Admission includes active requests until response delivery. Frame and
+// connection limits also bound data waiting outside this queue.
+pub(crate) const BUDGET: usize = 4 * 1024 * 1024;
+const GROUP_BYTES: usize = 512 * 1024;
 impl Writer {
     pub(crate) fn new(store: Weak<Shared>) -> Self {
         let (sender, mut receiver) = mpsc::channel::<Work>(128);
@@ -32,10 +35,10 @@ impl Writer {
                     let mut bytes = first.bytes;
                     let mut batch = vec![first];
                     let deadline = Instant::now() + Duration::from_micros(100);
-                    while batch.len() < 128 && bytes < 8 * 1024 * 1024 {
+                    while batch.len() < 128 && bytes < GROUP_BYTES {
                         match receiver.try_recv() {
                             Ok(work) => {
-                                if bytes.saturating_add(work.bytes) > 8 * 1024 * 1024 {
+                                if bytes.saturating_add(work.bytes) > GROUP_BYTES {
                                     pending = Some(work);
                                     break;
                                 }

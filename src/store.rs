@@ -1,7 +1,7 @@
 mod families;
 mod keyspace;
 use crate::resp::Reply::{self, *};
-use keyspace::{Keyspace, Mutation};
+use keyspace::Keyspace;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap},
@@ -19,6 +19,7 @@ pub(crate) enum Value {
     String(Data),
     Hash(crate::hash::Hash),
     List(crate::list::List),
+    DiskList(crate::disk_list::List),
     Set(crate::set::Set),
     SortedSet(crate::sorted_set::SortedSet),
 }
@@ -27,7 +28,7 @@ impl Value {
         match self {
             Self::String(_) => "string",
             Self::Hash(_) => "hash",
-            Self::List(_) => "list",
+            Self::List(_) | Self::DiskList(_) => "list",
             Self::Set(_) => "set",
             Self::SortedSet(_) => "zset",
         }
@@ -76,38 +77,45 @@ use crate::command::integer as number;
 pub(crate) struct Commands<'a> {
     store: &'a Store,
     now: Cell<SystemTime>,
-    journal: RefCell<BTreeMap<(usize, Data), Before>>,
+    journal: RefCell<BTreeMap<(usize, Data), Option<Entry>>>,
+    disk: RefCell<Option<redb::WriteTransaction>>,
+    disk_dirty: Cell<bool>,
+    storage_error: RefCell<Option<io::Error>>,
 }
-// List journals outlive removal of the working key, so draining and recreating
-// a queue in one group preserves its original records and metadata.
-enum Before {
-    Full(Option<Entry>),
-    List {
-        expires: Option<SystemTime>,
-        delta: Arc<Mutex<crate::list::Delta>>,
-    },
-}
-impl Before {
-    fn restore(&self, current: Option<Entry>) -> Option<Entry> {
-        match self {
-            Self::Full(before) => before.clone(),
-            Self::List { expires, delta } => {
-                let list = match current {
-                    Some(Entry {
-                        value: Value::List(list),
-                        ..
-                    }) => list,
-                    _ => Default::default(),
-                };
-                Some(Entry {
-                    value: Value::List(delta.lock().unwrap().restore(list)),
-                    expires: *expires,
-                })
+impl Commands<'_> {
+    fn with_disk<T>(
+        &self,
+        f: impl FnOnce(&redb::WriteTransaction) -> io::Result<T>,
+    ) -> io::Result<T> {
+        if self.storage_error.borrow().is_some() {
+            return Err(io::Error::other("persistent transaction already failed"));
+        }
+        let mut disk = self.disk.borrow_mut();
+        if disk.is_none() {
+            *disk = Some(self.store.0.persistence.as_ref().unwrap().begin()?);
+        }
+        f(disk.as_ref().unwrap())
+    }
+
+    // Family execution returns Redis replies. Storage errors are latched separately:
+    // the group aborts and no reply (including earlier reads) is acknowledged.
+    fn storage_result<T>(&self, result: io::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                if self.storage_error.borrow().is_none() {
+                    *self.storage_error.borrow_mut() = Some(error);
+                }
+                None
             }
         }
     }
-}
-impl Commands<'_> {
+    fn delete_list(&self, db: usize, key: &[u8]) {
+        self.disk_dirty.set(true);
+        let result = self.with_disk(|tx| crate::disk_list::delete(tx, db, key));
+        self.storage_result(result);
+    }
+
     pub(crate) fn begin_command(&self) {
         // Memory dispatch already constructs one context per request. Only the
         // persistent writer reuses a context across multiple requests.
@@ -116,45 +124,19 @@ impl Commands<'_> {
         }
     }
 
-    fn record(&self, db: usize, key: &[u8], map: &mut HashMap<Data, Entry>, mutation: Mutation) {
-        if !self.store.is_persistent() {
-            return;
+    fn record(&self, db: usize, key: &[u8], map: &HashMap<Data, Entry>) {
+        if self.store.is_persistent() {
+            self.journal
+                .borrow_mut()
+                .entry((db, key.to_vec()))
+                .or_insert_with(|| map.get(key).cloned());
         }
-        let journal_key = (db, key.to_vec());
-        let mut journal = self.journal.borrow_mut();
-        if let Some(before) = journal.get_mut(&journal_key) {
-            if matches!(before, Before::List { .. }) && matches!(mutation, Mutation::Full) {
-                let original = before.restore(map.get(key).cloned());
-                if let Some(Entry {
-                    value: Value::List(list),
-                    ..
-                }) = map.get_mut(key)
-                {
-                    list.1 = None;
-                }
-                *before = Before::Full(original);
-            }
-            return;
-        }
-        let before = if !matches!(mutation, Mutation::Full)
-            && let Some(entry) = map.get_mut(key)
-            && let Value::List(list) = &mut entry.value
-        {
-            let delta = Arc::new(Mutex::new(crate::list::Delta::default()));
-            list.1 = Some(delta.clone());
-            Before::List {
-                expires: entry.expires,
-                delta,
-            }
-        } else {
-            Before::Full(map.get(key).cloned())
-        };
-        journal.insert(journal_key, before);
     }
     fn rollback(&self) {
         for ((db, key), before) in self.journal.borrow().iter() {
             let mut map = self.store.0.databases[*db].keys.lock().unwrap();
-            let original = before.restore(map.remove(key));
+            map.remove(key);
+            let original = before.clone();
             if let Some(original) = original {
                 map.insert(key.clone(), original);
             }
@@ -167,42 +149,19 @@ impl Commands<'_> {
         let mut changes = vec![];
         for ((db, key), before) in self.journal.borrow().iter() {
             let map = self.store.0.databases[*db].keys.lock().unwrap();
-            match before {
-                Before::Full(before) => {
-                    crate::persistence::diff(*db, key, before.as_ref(), map.get(key), &mut changes)?
-                }
-                Before::List { expires, delta } => {
-                    if map
-                        .get(key)
-                        .is_some_and(|entry| !matches!(entry.value, Value::List(_)))
-                    {
-                        return Err(io::Error::other("list journal contains a replaced key"));
-                    }
-                    crate::persistence::list_changes(
-                        *db,
-                        key,
-                        *expires,
-                        map.get(key).map(|entry| entry.expires),
-                        &delta.lock().unwrap(),
-                        &mut changes,
-                    )?;
-                }
-            }
-        }
-        disk.commit(&changes)?;
-        for ((db, key), before) in self.journal.borrow().iter() {
-            if matches!(before, Before::List { .. })
-                && let Some(Entry {
-                    value: Value::List(list),
-                    ..
-                }) = self.store.0.databases[*db]
-                    .keys
-                    .lock()
-                    .unwrap()
-                    .get_mut(key)
+            if matches!(before.as_ref().map(|e| &e.value), Some(Value::DiskList(_)))
+                && !matches!(map.get(key).map(|e| &e.value), Some(Value::DiskList(_)))
             {
-                list.1 = None;
+                self.delete_list(*db, key);
             }
+            crate::persistence::diff(*db, key, before.as_ref(), map.get(key), &mut changes)?;
+        }
+        if let Some(error) = self.storage_error.borrow_mut().take() {
+            return Err(error);
+        }
+        if !changes.is_empty() || self.disk_dirty.get() {
+            self.with_disk(|write| crate::persistence::apply(write, &changes))?;
+            disk.finish(self.disk.borrow_mut().take().unwrap())?;
         }
         Ok(())
     }
@@ -231,6 +190,7 @@ impl Store {
                     + match &entry.value {
                         Value::String(v) => v.len(),
                         Value::List(v) => v.iter().map(Vec::len).sum(),
+                        Value::DiskList(v) => v.bytes as usize,
                         Value::Set(v) => v.iter().map(Vec::len).sum(),
                         Value::Hash(v) => v.payload_bytes(),
                         Value::SortedSet(v) => v.payload_bytes(),
@@ -253,8 +213,17 @@ impl Store {
             .reply(sections, payload, &keyspace, self.is_persistent())
     }
 
+    pub const DEFAULT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let (persistence, databases) = crate::persistence::Persistence::open(path.as_ref())?;
+        Self::open_with_cache(path, Self::DEFAULT_CACHE_BYTES)
+    }
+
+    /// Open with a bounded redb page cache. This excludes working key metadata,
+    /// non-list values, in-flight requests/replies, and storage allocator metadata.
+    pub fn open_with_cache(path: impl AsRef<Path>, cache_bytes: usize) -> io::Result<Self> {
+        let (persistence, databases) =
+            crate::persistence::Persistence::open(path.as_ref(), cache_bytes)?;
         let shared = Shared {
             persistence: Some(persistence),
             ..Default::default()
@@ -297,6 +266,9 @@ impl Store {
                 store: self,
                 now: Cell::new(SystemTime::now()),
                 journal: RefCell::new(BTreeMap::new()),
+                disk: RefCell::new(None),
+                disk_dirty: Cell::new(false),
+                storage_error: RefCell::new(None),
             };
             match f(&commands) {
                 Ok(value) => match commands.commit() {
@@ -778,7 +750,7 @@ mod group_commit_tests {
         let first = store.clone();
         let first = tokio::spawn(async move {
             first
-                .submit(64 * 1024 * 1024 + 1, |c| {
+                .submit(crate::writer::BUDGET + 1, |c| {
                     Ok(c.execute(0, b"SET", &[b"large", b"yes"]))
                 })
                 .await
@@ -878,7 +850,7 @@ mod group_commit_tests {
 }
 
 #[cfg(test)]
-mod list_journal_tests {
+mod direct_list_tests {
     use super::*;
     fn run(store: &Store, cmd: &[u8], args: &[&[u8]]) -> Vec<u8> {
         store
@@ -895,7 +867,7 @@ mod list_journal_tests {
         run(store, b"PEXPIRE", &[b"q", b"600000"]);
     }
     #[test]
-    fn endpoint_and_ttl_journals_are_independent_of_queue_length() {
+    fn direct_endpoint_and_ttl_before_images_contain_only_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("large.redb")).unwrap();
         store
@@ -912,31 +884,20 @@ mod list_journal_tests {
                 c.execute(0, b"RPOP", &[b"q"]);
                 c.execute(0, b"PEXPIRE", &[b"q", b"600000"]);
                 let journal = c.journal.borrow();
-                let Before::List { delta, .. } = journal.get(&(0, b"q".to_vec())).unwrap() else {
-                    panic!("full snapshot on list fast path")
+                let Some(before) = journal.get(&(0, b"q".to_vec())).unwrap() else {
+                    panic!("expected metadata before-image")
                 };
-                let delta = delta.lock().unwrap();
-                assert_eq!(delta.0.len(), 2);
-                let mut changes = vec![];
-                let map = store.0.databases[0].keys.lock().unwrap();
-                crate::persistence::list_changes(
-                    0,
-                    b"q",
-                    None,
-                    Some(map[b"q".as_slice()].expires),
-                    &delta,
-                    &mut changes,
-                )?;
-                assert_eq!(changes.len(), 3); // One insert, one removal and metadata.
+                assert!(matches!(&before.value, Value::DiskList(list) if list.len == 10000));
+                assert_eq!(journal.len(), 1);
                 Ok(())
             })
             .unwrap();
         assert_eq!(run(&store, b"LLEN", &[b"q"]), b":10000\r\n");
         let map = store.0.databases[0].keys.lock().unwrap();
-        assert!(matches!(&map[b"q".as_slice()].value, Value::List(list) if list.1.is_none()));
+        assert!(matches!(&map[b"q".as_slice()].value, Value::DiskList(list) if list.len == 10000));
     }
     #[test]
-    fn failed_incremental_and_promoted_groups_restore_payloads_positions_and_ttl() {
+    fn failed_direct_list_groups_restore_payloads_positions_and_ttl() {
         type Request<'a> = (&'a [u8], &'a [&'a [u8]]);
         let batches: &[&[Request<'_>]] = &[
             &[(b"LPUSH", &[b"q", b"new"]), (b"RPOP", &[b"q"])],
@@ -984,7 +945,7 @@ mod list_journal_tests {
                     let entry = &map[b"q".as_slice()];
                     assert_eq!(entry.expires, expires);
                     assert!(
-                        matches!(&entry.value, Value::List(list) if list.0.iter().map(|(id,v)| (*id,v.as_slice())).collect::<Vec<_>>() == vec![(0,b"a".as_slice()),(1,b"b".as_slice()),(2,b"a".as_slice())] && list.1.is_none())
+                        matches!(&entry.value, Value::DiskList(list) if list.len == 3 && list.bytes == 3 && list.left == 0 && list.right == 2)
                     );
                 }
                 drop(store);
@@ -1001,7 +962,7 @@ mod list_journal_tests {
         }
     }
     #[test]
-    fn expiry_during_a_group_promotes_the_original_list_before_purging() {
+    fn expiry_during_a_group_removes_disk_records_before_recreation() {
         for cmd in [b"LPOP".as_slice(), b"INFO", b"SCAN"] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("expiry.redb");
@@ -1083,5 +1044,46 @@ mod list_journal_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod direct_storage_error_tests {
+    use super::*;
+    #[test]
+    fn element_access_failure_aborts_mixed_writes_and_restores_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("access-failure.redb");
+        let store = Store::open(&path).unwrap();
+        store
+            .with_commands(true, |c| {
+                c.execute(0, b"RPUSH", &[b"q", b"original"]);
+                Ok(())
+            })
+            .unwrap();
+        let result = store.with_commands(true, |c| {
+            c.execute(1, b"SET", &[b"unacknowledged", b"value"]);
+            // Inject a storage invariant failure within the uncommitted group.
+            c.with_disk(|tx| crate::disk_list::delete(tx, 0, b"q"))?;
+            assert!(c.execute(0, b"LPOP", &[b"q"]).is_error());
+            // Even a later apparent success must never escape the failed group.
+            c.execute(0, b"RPUSH", &[b"new", b"job"]);
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(store.with_commands(false, |_| Ok(())).is_err());
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        store
+            .with_commands(false, |c| {
+                assert!(matches!(c.execute(0, b"LPOP", &[b"q"]), Owned(v) if v == b"original"));
+                assert!(matches!(c.execute(0, b"EXISTS", &[b"new"]), Integer(0)));
+                assert!(matches!(
+                    c.execute(1, b"EXISTS", &[b"unacknowledged"]),
+                    Integer(0)
+                ));
+                Ok(())
+            })
+            .unwrap();
     }
 }

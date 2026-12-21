@@ -52,6 +52,14 @@ impl Keyspace<'_, '_> {
         db: &Database,
     ) -> Reply<'static> {
         self.expire(key);
+        if self.commands.store.is_persistent() {
+            let pushes = matches!(&operation, Access::Write(op) if op.pushes());
+            let reply = self.disk_list(key, operation);
+            if pushes && !reply.is_error() {
+                db.changed.notify_waiters();
+            }
+            return reply;
+        }
         match operation {
             Access::Read(operation) => {
                 let empty = crate::list::List::default();

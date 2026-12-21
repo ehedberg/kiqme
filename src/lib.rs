@@ -1,5 +1,6 @@
 mod bitfield;
 mod command;
+mod disk_list;
 mod hash;
 mod info;
 mod keys;
