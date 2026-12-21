@@ -2,6 +2,8 @@
 
 [Project handoff and architecture](docs/handoff.md)
 
+Licensed under the [Apache License 2.0](LICENSE).
+
 Rust 2024 server for exploring Sidekiq Redis compatibility. Run `cargo run`
 to listen on 127.0.0.1:6380. The server accepts pipelined RESP2/3 commands.
 Without `--data`, data lives in memory and is lost on restart. Use
