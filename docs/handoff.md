@@ -4,8 +4,11 @@
 
 The root Dockerfile is separate from the memory-capacity test image.
 See [container operation and release tagging](operations.md#container-image).
-The publish job consumes the native images that passed the smoke test;
-do not move registry writes into the PR build.
+Only release jobs can write to GHCR. Smoke-test each untagged candidate
+by digest on its native runner. The publish job creates tags from the two
+tested digests and verifies both digests in the final index. Keep the
+single-platform exports free of attestation manifests so each digest
+identifies one image.
 
 ## Startup configuration
 
