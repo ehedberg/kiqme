@@ -1,5 +1,12 @@
 # kiqme project handoff
 
+## Production image
+
+The root Dockerfile is separate from the memory-capacity test image.
+See [container operation and release tagging](operations.md#container-image).
+The publish job consumes the native images that passed the smoke test;
+do not move registry writes into the PR build.
+
 ## Startup configuration
 
 Add server settings to the `settings!` declaration in `src/config.rs`. It
