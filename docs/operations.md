@@ -1,5 +1,39 @@
 # Running kiqme
 
+## Container image
+
+Build a local image with `docker build -t kiqme:local .`. The production image
+uses the GNU build and distroless Debian 13. It runs as UID/GID 65532, has no
+shell, defaults to listening on port 6380 on all container interfaces, and
+writes no database unless persistence is enabled. Publish the port only to a
+trusted network. The example limits it to host loopback and gives redb a
+writable named volume while keeping the image filesystem read-only:
+
+```sh
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --stop-timeout 40 \
+  -p 127.0.0.1:6380:6380 \
+  --mount type=volume,source=kiqme-data,target=/data \
+  -e KIQME_DATA=/data/kiqme.redb kiqme:local
+```
+
+A bind mount at `/data` must be writable by UID/GID 65532. Passing explicit
+arguments after the image replaces its default command arguments. If you
+pass a mounted config file with `--config`, set `bind = "0.0.0.0:6380"`
+in that file for published ports to work. Use `--check-config` to validate
+settings, and supply passwords separately rather than baking them into
+the image.
+
+Keep the container stop timeout longer than kiqme's configured shutdown
+deadline (30 seconds by default). See [graceful shutdown](#graceful-shutdown).
+
+The Production image workflow builds and smoke-tests natively on Linux
+amd64 and arm64. PRs and main builds never publish. Publishing a GitHub
+release with a tag such as `v0.1.0` pushes the same tested images to
+`ghcr.io/ehedberg/kiqme` as `v0.1.0-amd64` and `v0.1.0-arm64`, plus
+the multi-architecture tag `v0.1.0`. There is no floating `latest` tag.
+Check the package's visibility before distributing pull instructions.
+
 ## Configuration
 
 Each setting uses the first available value in this order.
