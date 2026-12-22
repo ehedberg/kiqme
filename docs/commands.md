@@ -66,7 +66,10 @@ There is no eviction. INFO reports whether redb persistence is enabled and
 whether durability is immediate or absent. Only INFO Keyspace enumerates entries;
 INFO Memory reads maintained counters and OS statistics.
 
-Sorted-set ranges and pops currently sort all members in memory (O(n log n)).
+Sorted sets maintain a score and member index. The scheduler reads the first
+entry and removes a due job in O(log n) time. General ranges walk from the
+requested end, so large offsets and distant score bounds can take linear time.
+Only selected rows are copied into the result.
 ZADD INCR/GT/LT and BYLEX are unsupported. HSCAN NOVALUES and
 ZSCAN NOSCORES are unsupported. HSCAN/ZSCAN return flat bulk-string pairs
 in both RESP2 and RESP3; ZSCAN MATCH filters members, not their scores.

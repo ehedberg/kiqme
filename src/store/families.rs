@@ -44,7 +44,21 @@ macro_rules! collection {
 impl Keyspace<'_, '_> {
     collection!(hash, hash, Hash);
     collection!(set, set, Set);
-    collection!(sorted_set, sorted_set, SortedSet);
+    pub(super) fn sorted_set(
+        &mut self,
+        key: &[u8],
+        operation: Access<crate::sorted_set::Read<'_>, crate::sorted_set::Write<'_>>,
+    ) -> Reply<'static> {
+        self.expire(key);
+        match operation {
+            Access::Read(op) => match self.get(key).map(|entry| &entry.value) {
+                Some(Value::SortedSet(set)) => op.execute(set),
+                None => op.execute(&Default::default()),
+                _ => WRONG,
+            },
+            Access::Write(op) => self.write_sorted(key, op),
+        }
+    }
     pub(super) fn lists(
         &mut self,
         key: &[u8],

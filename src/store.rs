@@ -94,6 +94,7 @@ pub(crate) struct Commands<'a> {
     store: &'a Store,
     now: Cell<SystemTime>,
     journal: RefCell<BTreeMap<(usize, Data), Option<Entry>>>,
+    sorted_undo: RefCell<BTreeMap<(usize, Data), crate::sorted_set::Undo>>,
     disk: RefCell<Option<redb::WriteTransaction>>,
     disk_dirty: Cell<bool>,
     storage_error: RefCell<Option<io::Error>>,
@@ -148,10 +149,33 @@ impl Commands<'_> {
             self.journal
                 .borrow_mut()
                 .entry((db, key.to_vec()))
-                .or_insert_with(|| map.get(key).cloned());
+                .or_insert_with(|| {
+                    // A later whole-key operation (including expiry or deleting
+                    // the last member) needs the original, pre-group value.
+                    let mut original = map.get(key).cloned();
+                    if let Some(undo) = self.sorted_undo.borrow_mut().remove(&(db, key.to_vec())) {
+                        let Value::SortedSet(set) = &mut original.as_mut().unwrap().value else {
+                            unreachable!()
+                        };
+                        undo.restore(set);
+                    }
+                    original
+                });
         }
     }
     fn rollback(&self) {
+        for ((db, key), undo) in self.sorted_undo.borrow().iter() {
+            let mut map = self.store.0.databases[*db].keys.lock().unwrap();
+            let entry = map.get_mut(key).unwrap();
+            let after = entry.payload_bytes(key);
+            let Value::SortedSet(set) = &mut entry.value else {
+                unreachable!()
+            };
+            undo.restore(set);
+            self.store
+                .metrics()
+                .dataset_change(after, entry.payload_bytes(key));
+        }
         for ((db, key), before) in self.journal.borrow().iter() {
             let mut map = self.store.0.databases[*db].keys.lock().unwrap();
             let after_bytes = map.get(key).map_or(0, |entry| entry.payload_bytes(key));
@@ -171,6 +195,13 @@ impl Commands<'_> {
             return Ok(());
         };
         let mut changes = vec![];
+        for ((db, key), undo) in self.sorted_undo.borrow().iter() {
+            let map = self.store.0.databases[*db].keys.lock().unwrap();
+            let Value::SortedSet(set) = &map[key].value else {
+                unreachable!()
+            };
+            crate::persistence::sorted_changes(*db, key, undo, set, &mut changes)?;
+        }
         for ((db, key), before) in self.journal.borrow().iter() {
             let map = self.store.0.databases[*db].keys.lock().unwrap();
             if matches!(before.as_ref().map(|e| &e.value), Some(Value::DiskList(_)))
@@ -362,6 +393,7 @@ impl Store {
             let commands = Commands {
                 store: self,
                 now: Cell::new(SystemTime::now()),
+                sorted_undo: RefCell::default(),
                 journal: RefCell::new(BTreeMap::new()),
                 disk: RefCell::new(None),
                 disk_dirty: Cell::new(false),
@@ -634,6 +666,81 @@ impl Store {
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
+
+    #[test]
+    fn sorted_member_journal_preserves_first_scores_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.redb");
+        let store = Store::open(&path).unwrap();
+        store
+            .with_commands(true, |c| {
+                c.execute(0, b"ZADD", &[b"z", b"2", b"a", b"1", b"b", b"3", b"c"]);
+                Ok(())
+            })
+            .unwrap();
+        let bytes = store.metrics().dataset_memory().0;
+        for replace in [false, true] {
+            let result: io::Result<()> = store.with_commands(true, |c| {
+                c.execute(0, b"ZINCRBY", &[b"z", b"4", b"a"]);
+                c.execute(0, b"ZADD", &[b"z", b"0", b"a", b"1", b"new"]);
+                c.execute(0, b"ZREM", &[b"z", b"b"]);
+                assert!(c.journal.borrow().is_empty());
+                assert_eq!(c.sorted_undo.borrow().len(), 1);
+                if replace {
+                    c.execute(0, b"ZREMRANGEBYRANK", &[b"z", b"0", b"-1"]);
+                    c.execute(0, b"SET", &[b"z", b"other"]);
+                    assert!(c.sorted_undo.borrow().is_empty());
+                }
+                Err(io::Error::other("abort group"))
+            });
+            assert!(result.is_err());
+            assert_eq!(store.metrics().dataset_memory().0, bytes);
+            store
+                .with_commands(false, |c| {
+                    let Scored(rows) = c.execute(0, b"ZRANGE", &[b"z", b"0", b"-1", b"WITHSCORES"])
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(
+                        rows,
+                        [
+                            (b"b".to_vec(), 1.),
+                            (b"a".to_vec(), 2.),
+                            (b"c".to_vec(), 3.)
+                        ]
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+        store
+            .with_commands(true, |c| {
+                c.execute(0, b"ZPOPMIN", &[b"z"]);
+                c.execute(0, b"ZADD", &[b"z", b"4", b"a", b"3", b"\xff"]);
+                c.execute(0, b"ZINCRBY", &[b"z", b"-1", b"a"]);
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        Store::open(&path)
+            .unwrap()
+            .with_commands(false, |c| {
+                let Scored(rows) = c.execute(
+                    0,
+                    b"ZRANGE",
+                    &[b"z", b"3", b"3", b"BYSCORE", b"REV", b"WITHSCORES"],
+                ) else {
+                    panic!()
+                };
+                assert_eq!(
+                    rows,
+                    [(vec![255], 3.), (b"c".to_vec(), 3.), (b"a".to_vec(), 3.)]
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn failed_commit_rolls_back_and_fails_closed_until_reopen() {
         let dir = tempfile::tempdir().unwrap();

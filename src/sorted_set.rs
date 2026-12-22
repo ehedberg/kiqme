@@ -1,8 +1,58 @@
 use crate::resp::Reply::{self, *};
-use std::collections::HashMap;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+struct Score(f64);
+impl Eq for Score {}
+impl PartialOrd for Score {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Score {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0
+            .partial_cmp(&other.0)
+            .expect("scores never contain NaN")
+    }
+}
+
+/// First score per touched member in the write group. None means absent.
+#[derive(Default)]
+pub(crate) struct Undo(HashMap<Vec<u8>, Option<f64>>);
+impl Undo {
+    pub(crate) fn restore(&self, set: &mut SortedSet) {
+        for (member, old) in &self.0 {
+            match old {
+                Some(score) => {
+                    set.insert(member.clone(), *score);
+                }
+                None => {
+                    set.remove(member);
+                }
+            }
+        }
+    }
+    pub(crate) fn changes<'a>(
+        &'a self,
+        set: &'a SortedSet,
+    ) -> impl Iterator<Item = (&'a [u8], Option<f64>)> {
+        self.0.iter().filter_map(|(m, old)| {
+            let new = set.members.get(m.as_slice()).copied();
+            (old.map(f64::to_bits) != new.map(f64::to_bits)).then_some((m.as_slice(), new))
+        })
+    }
+}
 
 #[derive(Clone, Default)]
-pub(crate) struct SortedSet(HashMap<Vec<u8>, f64>, usize);
+pub(crate) struct SortedSet {
+    members: HashMap<Arc<[u8]>, f64>,
+    ordered: BTreeSet<(Score, Arc<[u8]>)>,
+    bytes: usize,
+}
 const SYNTAX: Reply = Error("ERR syntax error");
 const FLOAT: Reply = Error("ERR value is not a valid float");
 const INTEGER: Reply = Error("ERR value is not an integer or out of range");
@@ -32,31 +82,39 @@ fn bound(b: &[u8]) -> Option<(f64, bool)> {
     Some((score(if exclusive { &b[1..] } else { b })?, exclusive))
 }
 impl SortedSet {
-    // Read-only access keeps every mutation behind the byte-accounting helpers.
-    pub(crate) fn entries(&self) -> &HashMap<Vec<u8>, f64> {
-        &self.0
+    pub(crate) fn entries(&self) -> &HashMap<Arc<[u8]>, f64> {
+        &self.members
     }
 
     pub(crate) fn insert(&mut self, member: Vec<u8>, score: f64) -> Option<f64> {
-        let size = member.len() + std::mem::size_of::<f64>();
-        let old = self.0.insert(member, score);
-        if old.is_none() {
-            self.1 += size;
+        // HashMap::insert keeps the existing key on score updates. Share it
+        // with the ordering index even when the member is rescheduled.
+        let member = self
+            .members
+            .get_key_value(member.as_slice())
+            .map_or_else(|| Arc::<[u8]>::from(member), |(key, _)| key.clone());
+        let old = self.members.insert(member.clone(), score);
+        if let Some(old) = old {
+            self.ordered.remove(&(Score(old), member.clone()));
+        } else {
+            self.bytes += member.len() + 8;
         }
+        self.ordered.insert((Score(score), member));
         old
     }
     pub(crate) fn remove(&mut self, member: &[u8]) -> Option<f64> {
-        let old = self.0.remove(member)?;
-        self.1 -= member.len() + std::mem::size_of::<f64>();
+        let (member, old) = self.members.remove_entry(member)?;
+        self.bytes -= member.len() + 8;
+        self.ordered.remove(&(Score(old), member));
         Some(old)
     }
 
     pub(crate) fn payload_bytes(&self) -> usize {
-        self.1
+        self.bytes
     }
 
     pub(crate) fn scan(&self, scan: &crate::scan::Scan<'_>) -> Reply<'static> {
-        scan.page(self.0.iter().map(|(k, v)| (k.as_slice(), v)), |k, v| {
+        scan.page(self.members.iter().map(|(k, v)| (k.as_ref(), v)), |k, v| {
             vec![
                 Owned(k.to_vec()),
                 Owned(crate::resp::double_string(*v).into_bytes()),
@@ -65,7 +123,7 @@ impl SortedSet {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.members.is_empty()
     }
 
     fn select(&self, mode: RangeMode, a: &[&[u8]]) -> Result<Selection, Reply<'static>> {
@@ -98,54 +156,54 @@ impl SortedSet {
                 "ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX",
             ));
         }
-        let mut rows = self.ordered(rev);
-        if byscore {
+        let iter = self.ordered(rev);
+        let rows = if byscore {
             let (Some(mut lo), Some(mut hi)) = (bound(a[0]), bound(a[1])) else {
                 return Err(Error("ERR min or max is not a float"));
             };
             if rev {
                 std::mem::swap(&mut lo, &mut hi);
             }
-            rows.retain(|(_, n)| {
-                (*n > lo.0 || (!lo.1 && *n == lo.0)) && (*n < hi.0 || (!hi.1 && *n == hi.0))
-            });
-            if let Some((offset, count)) = limit {
-                rows = if offset < 0 {
-                    vec![]
+            let (offset, count) = limit.unwrap_or((0, -1));
+            let below = |n: f64| n < lo.0 || (lo.1 && n == lo.0);
+            let above = |n: f64| n > hi.0 || (hi.1 && n == hi.0);
+            iter.skip_while(|(_, n)| if rev { above(*n) } else { below(*n) })
+                .take_while(|(_, n)| if rev { !below(*n) } else { !above(*n) })
+                .skip(offset.max(0) as usize)
+                .take(if offset < 0 {
+                    0
+                } else if count < 0 {
+                    usize::MAX
                 } else {
-                    rows.into_iter()
-                        .skip(offset as usize)
-                        .take(if count < 0 {
-                            usize::MAX
-                        } else {
-                            count as usize
-                        })
-                        .collect()
-                };
-            }
+                    count as usize
+                })
+                .map(|(m, n)| (m.to_vec(), n))
+                .collect()
         } else {
             let (Some(start), Some(stop)) = (integer(a[0]), integer(a[1])) else {
                 return Err(INTEGER);
             };
-            let len = rows.len() as i64;
+            let len = self.members.len() as i64;
             let rank = |n: i64| if n < 0 { len + n } else { n };
             let start = rank(start).max(0) as usize;
             let end = rank(stop).saturating_add(1).clamp(0, len) as usize;
-            rows = rows
-                .into_iter()
-                .skip(start)
+            iter.skip(start)
                 .take(end.saturating_sub(start))
-                .collect();
-        }
+                .map(|(m, n)| (m.to_vec(), n))
+                .collect()
+        };
         Ok((rows, withscores))
     }
-    fn ordered(&self, reverse: bool) -> Vec<(Vec<u8>, f64)> {
-        let mut rows: Vec<_> = self.0.iter().map(|(m, n)| (m.clone(), *n)).collect();
-        rows.sort_unstable_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| a.cmp(b)));
-        if reverse {
-            rows.reverse();
-        }
-        rows
+    fn ordered(&self, reverse: bool) -> impl Iterator<Item = (&[u8], f64)> {
+        let mut iter = self.ordered.iter();
+        std::iter::from_fn(move || {
+            if reverse {
+                iter.next_back()
+            } else {
+                iter.next()
+            }
+        })
+        .map(|(score, member)| (member.as_ref(), score.0))
     }
 }
 
@@ -225,7 +283,7 @@ pub(crate) fn parse<'a>(
 impl Read<'_> {
     pub(crate) fn execute(self, set: &SortedSet) -> Reply<'static> {
         match self {
-            Self::Card => Integer(set.0.len() as i64),
+            Self::Card => Integer(set.members.len() as i64),
             Self::Range(a) => match set.select(RangeMode::Read, a) {
                 Err(error) => error,
                 Ok((rows, true)) => Scored(rows),
@@ -235,14 +293,26 @@ impl Read<'_> {
     }
 }
 impl Write<'_> {
-    pub(crate) fn execute(self, set: &mut SortedSet) -> Reply<'static> {
+    pub(crate) fn execute(
+        self,
+        set: &mut SortedSet,
+        mut undo: Option<&mut Undo>,
+    ) -> Reply<'static> {
+        let mut remember = |set: &SortedSet, m: &[u8]| {
+            if let Some(log) = undo.as_mut() {
+                log.0
+                    .entry(m.to_vec())
+                    .or_insert_with(|| set.members.get(m).copied());
+            }
+        };
         match self {
             Self::Increment { delta, member } => {
-                let result = set.0.get(member).map_or(delta, |old| old + delta);
+                let result = set.members.get(member).map_or(delta, |old| old + delta);
                 if result.is_nan() {
                     return Error("ERR resulting score is not a number (NaN)");
                 }
                 // Redis normalizes stored zero but preserves the result's sign.
+                remember(set, member);
                 set.insert(member.to_vec(), if result == 0.0 { 0.0 } else { result });
                 Double(result)
             }
@@ -277,18 +347,24 @@ impl Write<'_> {
                 };
                 let mut count = 0;
                 for (p, n) in pairs.as_chunks::<2>().0.iter().zip(scores) {
-                    let old = set.0.get(p[1]).copied();
+                    let old = set.members.get(p[1]).copied();
                     if (nx && old.is_some()) || (xx && old.is_none()) {
                         continue;
                     }
                     count += i64::from(old.is_none() || (ch && old != Some(n)));
+                    remember(set, p[1]);
                     set.insert(p[1].to_vec(), if n == 0.0 { 0.0 } else { n });
                 }
                 Integer(count)
             }
-            Self::Remove(a) => {
-                Integer(a.iter().filter(|&&m| set.remove(m).is_some()).count() as i64)
-            }
+            Self::Remove(a) => Integer(
+                a.iter()
+                    .filter(|&&m| {
+                        remember(set, m);
+                        set.remove(m).is_some()
+                    })
+                    .count() as i64,
+            ),
             Self::PopMin(a) => {
                 let Some(count) = a
                     .first()
@@ -299,10 +375,11 @@ impl Write<'_> {
                 };
                 let rows = set
                     .ordered(false)
-                    .into_iter()
                     .take(count as usize)
+                    .map(|(m, n)| (m.to_vec(), n))
                     .collect::<Vec<_>>();
                 for (member, _) in &rows {
+                    remember(set, member);
                     set.remove(member);
                 }
                 Scored(rows)
@@ -313,6 +390,7 @@ impl Write<'_> {
                     Err(error) => return error,
                 };
                 for (member, _) in &rows {
+                    remember(set, member);
                     set.remove(member);
                 }
                 Integer(rows.len() as i64)

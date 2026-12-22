@@ -116,6 +116,18 @@ background sweeping uses the same removal path. There is no command-name,
 affected-key-position or read/write table in persistence. Native scheduler and
 BRPOP operations inherit journaling from the mutations they actually perform.
 
+Each sorted set keeps a member lookup and a B-tree ordered by score and
+member bytes. Both indexes share the member payload. The tree takes additional
+RAM and is rebuilt when loading the existing tag 5 records.
+
+For existing sorted sets the write group remembers the first score of each
+touched member (or its absence). Commit compares those scores with the final
+values and writes only changed member records. Rollback restores both indexes
+and byte counts. If the group later changes the deadline, removes the last
+member or replaces the key, it reconstructs the original entry from the
+current set and those saved scores before switching to whole-key journaling.
+New keys use whole-key journaling throughout their creation group.
+
 Ordinary mutable entry access captures the original full value, including
 only the small metadata value for direct lists. The expiry setter exposes only
 the deadline field, preserving metadata-only list changes. Typed persistent list writes
@@ -204,7 +216,7 @@ type or deleting it removes its old entry records in the same transaction.
 
 Non-list working sets and all key metadata must fit in RAM. Persistent list
 payloads use redb pages/cache; returned payloads still need reply memory. Persistent commands, including reads,
-are serialized through the execution gate. Set/hash/sorted-set mutations still
+are serialized through the execution gate. Set/hash mutations still
 clone/diff touched collections, costing O(collection size) even when only one
 disk record changes. Large strings remain single records. Expiry sweeping
 examines cached key metadata. Startup loads non-list contents and list metadata;

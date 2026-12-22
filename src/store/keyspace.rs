@@ -22,7 +22,7 @@ impl<'a, 's> Keyspace<'a, 's> {
             touched: HashMap::new(),
         }
     }
-    fn record(&mut self, key: &[u8]) {
+    fn track_bytes(&mut self, key: &[u8]) {
         if !self.touched.contains_key(key) {
             self.touched.insert(
                 key.to_vec(),
@@ -31,7 +31,39 @@ impl<'a, 's> Keyspace<'a, 's> {
                     .map_or(0, |entry| entry.payload_bytes(key)),
             );
         }
+    }
+    fn record(&mut self, key: &[u8]) {
+        self.track_bytes(key);
         self.commands.record(self.db, key, self.raw);
+    }
+
+    pub(super) fn write_sorted(
+        &mut self,
+        key: &[u8],
+        op: crate::sorted_set::Write<'_>,
+    ) -> Reply<'static> {
+        self.track_bytes(key);
+        let id = (self.db, key.to_vec());
+        let incremental = self.commands.store.is_persistent()
+            && self.raw.contains_key(key)
+            && !self.commands.journal.borrow().contains_key(&id);
+        let mut empty = Entry::new(Value::SortedSet(Default::default()));
+        let entry = self.raw.get_mut(key).unwrap_or(&mut empty);
+        let Value::SortedSet(set) = &mut entry.value else {
+            return WRONG;
+        };
+        let reply = if incremental {
+            let mut undo = self.commands.sorted_undo.borrow_mut();
+            op.execute(set, Some(undo.entry(id).or_default()))
+        } else {
+            op.execute(set, None)
+        };
+        if set.is_empty() {
+            self.remove(key);
+        } else if !self.contains_key(key) {
+            self.insert(key.to_vec(), empty);
+        }
+        reply
     }
     pub(super) fn get_mut(&mut self, key: &[u8]) -> Option<&mut Entry> {
         self.record(key);
