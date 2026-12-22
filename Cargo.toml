@@ -1,9 +1,11 @@
 [package]
 name = "kiqme"
-version = "0.1.0"
+version = "0.1.0-alpha"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
+repository = "https://github.com/ehedberg/kiqme"
+authors = ["Eric Hedberg <ericjhedberg@gmail.com>"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
