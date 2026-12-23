@@ -19,7 +19,8 @@ Once chart 0.1.0 is published, install it in an existing namespace:
 helm install kiqme oci://ghcr.io/ehedberg/charts/kiqme --version 0.1.0 --wait
 ```
 
-Use the release name as the ClusterIP hostname in that namespace. The Service
+Choose a release name starting with a lowercase letter and containing only
+lowercase letters, digits and hyphens. Use it as the ClusterIP hostname. The Service
 maps port 6379 to 6380. Set `service.port` to change the client port.
 Give both Rails and Sidekiq pods these environment variables:
 
@@ -53,21 +54,26 @@ Sidekiq.configure_server { |config| config.redis = options }
   The chart never owns or deletes external claims or Secrets.
 - For offline rendering and GitOps, set `auth.existingSecret` to a Secret
   with a **nonempty** UTF-8 `password` key. Empty passwords disable authentication.
-  Validate the Secret before deployment. Restart clients and server after rotation.
+  Offline renders cannot inspect the key. Validate it before deployment.
+  Restart clients and server after rotation.
   Configure GitOps pruning separately. Helm retention annotations apply to Helm.
-- Live generation requires read access to the default ServiceAccount, release
-  Secret and claim in the namespace. Protect Helm release records as credentials.
+- Live installs and upgrades check the default ServiceAccount, selected
+  Secret and claim and require read access to them in the namespace.
+  Protect Helm release records as credentials.
   A fresh install generates a password. Upgrades reuse it.
-- Run `helm uninstall kiqme --cascade foreground --wait` before reinstalling
-  with the same name, namespace and values. The generated Secret and claim
-  survive by default. Retained storage can incur charges. For disposable
+- Run `helm uninstall kiqme --cascade foreground --wait` and wait for the
+  StatefulSet and pod to disappear. Reinstall with the same name, namespace
+  and values. The generated Secret and claim survive by default.
+  Retained storage can incur charges. For disposable
   chart-managed storage set `persistence.retainOnDelete=false` **before**
   uninstall. This deletes the claim and generated Secret. Actual volume deletion
   depends on the storage provider's reclaim policy.
 - If the Secret is missing, restore it or supply an existing Secret. To issue
-  a new password for existing storage, set `auth.generateForExistingClaim=true`
-  for that live install only. Remove the override on the next upgrade and
-  update clients. Avoid switching storage or Secret ownership in place.
+  a new password for existing storage, reinstall with `auth.generateForExistingClaim=true`
+  for that live install only. Upgrades stop if the generated Secret is missing
+  because a running pod would keep its old password. Remove the override
+  on the next upgrade and update clients. Avoid switching storage or Secret
+  ownership in place.
 
 ## Recovery and monitoring
 

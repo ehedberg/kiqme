@@ -10,9 +10,9 @@ grep -q 'storage: "8Gi"' <<<"$defaults"
 if grep -Eq 'kind: Secret|9121|ServiceMonitor' <<<"$defaults"; then exit 1; fi
 custom=$(render --set persistence.existingClaim=jobs,metrics.enabled=true,metrics.serviceMonitor.enabled=true)
 grep -q 'kind: ServiceMonitor' <<<"$custom"
-grep -q 'claimName: jobs' <<<"$custom"
+grep -q 'claimName: "jobs"' <<<"$custom"
 if grep -q 'kind: PersistentVolumeClaim' <<<"$custom"; then exit 1; fi
-for invalid in recoveryMode=bad service.port=0 metrics.serviceMonitor.enabled=true \
+for invalid in auth.existingSecret=bad..name recoveryMode=bad service.port=0 metrics.serviceMonitor.enabled=true \
     metrics.enabled=true,service.port=9121 auth.existingSecret=; do
   if render --set "$invalid" >/dev/null 2>&1; then
     echo "Unexpected success: $invalid" >&2

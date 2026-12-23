@@ -1,14 +1,14 @@
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ .Release.Name }}
+  name: {{ .Release.Name | quote }}
 spec:
-  serviceName: {{ .Release.Name }}
+  serviceName: {{ .Release.Name | quote }}
   replicas: 1
   selector:
     matchLabels: &labels
       app.kubernetes.io/name: kiqme
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
   template:
     metadata:
       labels: *labels
@@ -40,7 +40,7 @@ spec:
             - name: KIQME_REQUIREPASS
               valueFrom:
                 secretKeyRef:
-                  name: {{ default (printf "%s-auth" .Release.Name) .Values.auth.existingSecret }}
+                  name: {{ default (printf "%s-auth" .Release.Name) .Values.auth.existingSecret | quote }}
                   key: password
             {{- if .Values.metrics.enabled }}
             - name: KIQME_METRICS_BIND
@@ -63,4 +63,4 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: {{ default (printf "%s-data" .Release.Name) .Values.persistence.existingClaim }}
+            claimName: {{ default (printf "%s-data" .Release.Name) .Values.persistence.existingClaim | quote }}

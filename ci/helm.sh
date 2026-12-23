@@ -23,35 +23,39 @@ install_chart() {
 }
 uninstall_chart() {
   helm uninstall queue --cascade foreground --wait
+  # A missing managed Secret can let Helm finish while the old controller exits.
+  k wait --for=delete statefulset/queue pod/queue-0 service/queue --timeout=90s
 }
 password() {
   k get secret queue-auth -o jsonpath='{.data.password}' | base64 -d
 }
 job() {
-  local log
+  local port=$1 log
+  shift
   log="$scratch/forward"
-  kubectl -n "$ns" port-forward service/queue ":$1" --address 127.0.0.1 >"$log" 2>&1 &
+  kubectl -n "$ns" port-forward service/queue ":$port" --address 127.0.0.1 >"$log" 2>&1 &
   forward=$!
   for _ in {1..100}; do
     if grep -q 'Forwarding from' "$log"; then break; fi
     sleep 0.1
   done
   grep -q 'Forwarding from' "$log" || { cat "$log"; exit 1; }
-  LOCAL_PORT=$(sed -n "s/.*127[.]0[.]0[.]1:\([0-9]*\) .*/\1/p" "$log" | head -1) ruby ci/helm_job.rb "$2"
+  LOCAL_PORT=$(sed -n "s/.*127[.]0[.]0[.]1:\([0-9]*\) .*/\1/p" "$log" | head -1) ruby ci/helm_job.rb "$@"
   kill "$forward"
   wait "$forward" || true
   unset forward
 }
-helm template offline "$chart" --set auth.existingSecret=external |
+helm template off "$chart" --set-string auth.existingSecret=true,persistence.existingClaim=123 |
   k apply --dry-run=server --validate=strict -f -
 install_chart
 KIQME_PASSWORD=$(password)
 export KIQME_PASSWORD
 [[ ${#KIQME_PASSWORD} == 48 ]]
-job 6379 enqueue
+modes=(off enqueue full)
+job 6379 enqueue "${modes[0]}"
 k delete pod queue-0
 k rollout status statefulset/queue --timeout=120s
-for mode in enqueue full; do
+for mode in "${modes[@]:1}"; do
   helm upgrade queue "$chart" "${flags[@]}" --wait \
     --set "recoveryMode=$mode,service.port=6390,metrics.enabled=true"
   [[ $(password) == "$KIQME_PASSWORD" ]]
@@ -59,24 +63,30 @@ for mode in enqueue full; do
   full=false
   if [[ $mode == full ]]; then full=true; fi
   grep -q "recovery_admission.*full=$full" "$scratch/forward"
-  job 6390 enqueue
+  job 6390 enqueue "$mode"
   k get --raw "/api/v1/namespaces/$ns/services/queue:metrics/proxy/metrics" > /dev/null
 done
 uninstall_chart
 k get pvc queue-data
 install_chart
 [[ $(password) == "$KIQME_PASSWORD" ]]
-job 6379 work
-uninstall_chart
+job 6379 work "${modes[@]}"
 k delete secret queue-auth
+if helm upgrade queue "$chart" "${flags[@]}" --dry-run=server \
+    --set auth.generateForExistingClaim=true >/dev/null 2>"$scratch/error"; then exit 1; fi
+grep -q 'Restore Secret queue-auth' "$scratch/error"
+uninstall_chart
 if install_chart > /dev/null 2>"$scratch/error"; then exit 1; fi
 grep -q 'auth.generateForExistingClaim' "$scratch/error"
 install_chart --set auth.generateForExistingClaim=true,persistence.retainOnDelete=false
 [[ $(password) != "$KIQME_PASSWORD" ]]
 uninstall_chart
-[[ -z $(k get pvc queue-data --ignore-not-found -o name) ]]
-[[ -z $(k get secret queue-auth --ignore-not-found -o name) ]]
+remaining=$(k get pvc/queue-data secret/queue-auth --ignore-not-found -o name)
+[[ -z $remaining ]]
 
+k create secret generic empty --from-literal=password=
+if install_chart --set auth.existingSecret=empty >/dev/null 2>"$scratch/error"; then exit 1; fi
+grep -q 'nonempty password' "$scratch/error"
 k create secret generic external --from-literal=password=test
 k create -f - <<YAML
 apiVersion: v1

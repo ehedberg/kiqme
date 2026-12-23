@@ -25,7 +25,7 @@ jobs:
           bash ci/helm_render.sh
           helm package charts/kiqme
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test "$GITHUB_REF_NAME" = "helm-v$(awk '/^version:/ {print $2}' charts/kiqme/Chart.yaml)"
+            test -f "kiqme-${GITHUB_REF_NAME#helm-v}.tgz"
           fi
       - name: Start disposable cluster
         run: |
@@ -38,7 +38,10 @@ jobs:
         run: |
           flags=()
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            image="ghcr.io/ehedberg/kiqme:$(awk '/^appVersion:/ {print $2}' charts/kiqme/Chart.yaml)"
+            image=$(helm template sample kiqme-*.tgz --set auth.existingSecret=example \
+              --show-only templates/statefulset.yaml | ruby -ryaml -e '
+                pod = YAML.safe_load(STDIN.read, aliases: true).dig("spec", "template", "spec")
+                puts pod.fetch("containers").first.fetch("image")')
             docker pull "$image"
           else
             image=kiqme:chart-test
