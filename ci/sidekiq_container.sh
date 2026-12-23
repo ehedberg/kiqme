@@ -8,6 +8,7 @@ docker run --rm --security-opt=no-new-privileges \
   -e KIQME_CI_STORAGE \
   -e BUNDLE_WITHOUT=load_test:tui \
   -v "$PWD/target/debug/kiqme:/work/kiqme/target/debug/kiqme:ro" \
+  -v "$PWD/target/debug/examples/recovery_fixture:/work/kiqme/target/debug/examples/recovery_fixture:ro" \
   -v "$PWD/ci:/work/kiqme/ci:ro" \
   -v "$PWD/examples:/work/kiqme/examples:ro" \
   -v "$PWD/scripts:/work/kiqme/scripts:ro" \

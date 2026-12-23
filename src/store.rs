@@ -1,4 +1,10 @@
+use crate::persistence::OpenMode;
+mod routing;
+mod summary;
+pub(crate) use routing::{Target, selected_db};
+mod companion;
 mod ingress;
+pub(crate) use companion::journal_group;
 mod recovery;
 use ingress::Ingress;
 pub use recovery::{RecoveryCoordinator, RecoveryOwner, StoreDiagnostics};
@@ -95,6 +101,12 @@ pub struct Store(pub(crate) Arc<Shared>);
 #[derive(Default)]
 pub(crate) struct Shared {
     ingress: Option<Ingress>,
+    companion: OnceLock<Store>,
+    full: bool,
+    empty_at_bootstrap: bool,
+    saved: [summary::Summary; 16],
+    summary_dirty: AtomicBool,
+    checkpoint: Mutex<()>,
     writer: OnceLock<crate::writer::Writer>,
     persistence: Option<crate::persistence::Persistence>,
     failed: AtomicBool,
@@ -262,6 +274,15 @@ impl Commands<'_> {
             self.with_disk(|write| crate::persistence::apply(write, &changes))?;
             let tx = self.disk.borrow_mut().take().unwrap();
             self.timed_commit(|| disk.finish(tx))?;
+            if self.companion().is_some()
+                && self
+                    .journal
+                    .borrow()
+                    .keys()
+                    .any(|(_, k)| companion::summary_key(k))
+            {
+                self.store.0.summary_dirty.store(true, Ordering::Release);
+            }
         }
         Ok(())
     }
@@ -282,11 +303,31 @@ pub enum SnapshotStatus {
 impl Store {
     /// Blocking point-in-time backup of committed data to a new file.
     pub fn snapshot(&self, path: impl AsRef<Path>) -> io::Result<SnapshotStatus> {
-        self.0
+        let disk = self
+            .0
             .persistence
             .as_ref()
-            .ok_or_else(|| io::Error::other("snapshot requires persistent storage"))?
-            .snapshot(path.as_ref(), || {})
+            .ok_or_else(|| io::Error::other("snapshot requires persistent storage"))?;
+        self.checkpoint_summary()?;
+        let views = if let Some(worker) = self.0.companion.get() {
+            use redb::ReadableDatabase;
+            let _primary = self.0.execution.read().unwrap();
+            let _worker = worker.0.execution.read().unwrap();
+            Some((
+                disk.db.begin_read().map_err(io::Error::other)?,
+                worker
+                    .0
+                    .persistence
+                    .as_ref()
+                    .unwrap()
+                    .db
+                    .begin_read()
+                    .map_err(io::Error::other)?,
+            ))
+        } else {
+            None
+        };
+        disk.snapshot(path.as_ref(), views, || {})
     }
 
     pub(crate) fn metrics(&self) -> &crate::telemetry::Metrics {
@@ -308,7 +349,7 @@ impl Store {
     /// Run outside async executor threads.
     pub fn sample_metrics(&self) -> io::Result<()> {
         let _gate = self.0.execution.read().unwrap();
-        if self.0.failed.load(Ordering::Relaxed) {
+        if self.unavailable() {
             return Err(io::Error::other("store unavailable"));
         }
         self.dataset_sample(SystemTime::now());
@@ -319,7 +360,7 @@ impl Store {
     pub fn prometheus_metrics(&self) -> String {
         self.0
             .info
-            .prometheus(self.is_persistent(), self.0.failed.load(Ordering::Relaxed))
+            .prometheus(self.is_persistent(), self.unavailable())
     }
 
     fn info(&self, sections: &[&[u8]], commands: &Commands<'_>) -> Reply<'static> {
@@ -328,7 +369,12 @@ impl Store {
         } else {
             String::new()
         };
-        self.0.info.reply(sections, &keyspace, self.is_persistent())
+        self.0.info.reply(
+            sections,
+            &keyspace,
+            self.is_persistent(),
+            self.0.ingress.is_some(),
+        )
     }
 
     fn dataset_sample(&self, now: SystemTime) -> String {
@@ -340,7 +386,13 @@ impl Store {
             let mut live = 0;
             let mut expires = 0;
             let mut ttl = 0u128;
-            for entry in keys.values().filter(|entry| entry.live(now)) {
+            let companion = self
+                .0
+                .companion
+                .get()
+                .map(|s| s.0.databases[i].keys.lock().unwrap());
+            let extra = companion.iter().flat_map(|m| m.iter()).map(|(_, e)| e);
+            for entry in keys.values().chain(extra).filter(|entry| entry.live(now)) {
                 live += 1;
                 if let Some(end) = entry.expires {
                     expires += 1;
@@ -370,18 +422,39 @@ impl Store {
     /// Open with a bounded redb page cache. This excludes working key metadata,
     /// non-list values, in-flight requests/replies, and storage allocator metadata.
     pub fn open_with_cache(path: impl AsRef<Path>, cache_bytes: usize) -> io::Result<Self> {
-        Self::open_with_info(path.as_ref(), cache_bytes, Default::default())
+        Self::open_with_info(
+            path.as_ref(),
+            cache_bytes,
+            Default::default(),
+            OpenMode::Standalone,
+        )
     }
     fn open_with_info(
         path: &Path,
         cache_bytes: usize,
         info: Arc<crate::info::Info>,
+        mode: OpenMode,
     ) -> io::Result<Self> {
-        let (persistence, databases) = crate::persistence::Persistence::open(path, cache_bytes)?;
+        let (persistence, databases) =
+            crate::persistence::Persistence::open(path, cache_bytes, mode)?;
+        Self::from_disk(
+            persistence,
+            databases,
+            Shared {
+                info,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn from_disk(
+        persistence: crate::persistence::Persistence,
+        databases: [HashMap<Data, Entry>; 16],
+        base: Shared,
+    ) -> io::Result<Self> {
         let shared = Shared {
-            info,
             persistence: Some(persistence),
-            ..Default::default()
+            ..base
         };
         for (db, keys) in shared.databases.iter().zip(databases) {
             let bytes = keys
@@ -427,7 +500,7 @@ impl Store {
         f: impl FnOnce(&Commands<'_>) -> io::Result<T>,
     ) -> io::Result<T> {
         let run = || {
-            if self.0.failed.load(Ordering::Relaxed) {
+            if self.unavailable() {
                 return Err(io::Error::other(
                     "persistent store unavailable; restart required",
                 ));
@@ -472,14 +545,35 @@ impl Store {
         }
     }
 
+    fn unavailable(&self) -> bool {
+        self.0.failed.load(Ordering::Relaxed)
+            || self
+                .0
+                .companion
+                .get()
+                .is_some_and(|w| w.0.failed.load(Ordering::Relaxed))
+    }
     pub fn purge(&self) -> io::Result<()> {
+        if let Some(worker) = self.0.companion.get() {
+            worker.purge()?;
+        }
         self.with_commands(false, |commands| {
             for (db, database) in self.0.databases.iter().enumerate() {
                 let mut raw = database.keys.lock().unwrap();
                 Keyspace::new(&mut raw, commands, db).purge();
             }
             Ok(())
-        })
+        })?;
+        if let Err(error) = self.checkpoint_summary() {
+            tracing::warn!(event="summary_failure",%error,"will retry Busy statistics on the next sweep");
+        }
+        Ok(())
+    }
+
+    // A paired server keeps the same script cache across publication,
+    // regardless of which store owns the script's key.
+    fn scripts(&self) -> &crate::scripts::ScriptCache {
+        &self.0.companion.get().unwrap_or(self).0.scripts
     }
 
     fn execute(
@@ -493,7 +587,7 @@ impl Store {
             return self.info(a, commands);
         }
         if cmd == b"SCRIPT" {
-            return self.0.scripts.execute(a);
+            return self.scripts().execute(a);
         }
         if cmd == b"EVALSHA" {
             if a.len() < 2 {
@@ -510,7 +604,7 @@ impl Store {
             }
             // Cache lookup ends before taking a database lock. A concurrent flush
             // affects later lookups, not a script that has already resolved.
-            if !self.0.scripts.contains(a[0]) {
+            if !self.scripts().contains(a[0]) {
                 return crate::scripts::NOSCRIPT;
             }
             if keys != 1 || a.len() != 4 {
@@ -1271,7 +1365,7 @@ mod direct_list_tests {
             .persistence
             .as_ref()
             .unwrap()
-            .snapshot(&path, || {
+            .snapshot(&path, None, || {
                 batches += 1;
                 if batches == 1 {
                     assert_eq!(run(&store, b"LPOP", &[b"q"]), b"$1\r\na\r\n");

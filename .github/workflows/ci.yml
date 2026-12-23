@@ -78,7 +78,7 @@ jobs:
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           rustup default "$RUST_TOOLCHAIN"
       - name: Build kiqme
-        run: cargo build --locked
+        run: cargo build --locked --bin kiqme --example recovery_fixture
       - name: Check scheduler source, run both smokes and full Sidekiq suite
         env:
           SIDEKIQ_REF: ${{ matrix.sidekiq.ref }}

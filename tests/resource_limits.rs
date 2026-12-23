@@ -197,7 +197,13 @@ mod shutdown {
                 .read_to_string(&mut logs)
                 .unwrap();
             assert!(logs.contains("shutdown_complete"));
-            kiqme::store::Store::open(dir.path().join("live.redb")).unwrap();
+            let data = dir.path().join("live.redb");
+            kiqme::store::RecoveryCoordinator::paired(&data, false)
+                .unwrap()
+                .open_primary(&data, kiqme::store::Store::DEFAULT_CACHE_BYTES)
+                .unwrap()
+                .recover()
+                .unwrap();
         }
     }
 }

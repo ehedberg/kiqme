@@ -23,6 +23,7 @@ struct State {
     windows: VecDeque<Window>,
 }
 struct Shared<B> {
+    prefix: u64,
     inner: B,
     state: Mutex<State>,
 }
@@ -42,8 +43,13 @@ impl<B> fmt::Debug for Startup<B> {
     }
 }
 impl<B> Startup<B> {
+    #[cfg(test)]
     pub(super) fn new(inner: B) -> Self {
+        Self::with_prefix(inner, 0)
+    }
+    pub(super) fn with_prefix(inner: B, prefix: u64) -> Self {
         Self(Arc::new(Shared {
+            prefix,
             inner,
             state: Mutex::new(State {
                 enabled: true,
@@ -66,7 +72,11 @@ impl<B> Startup<B> {
 }
 impl<B: StorageBackend> StorageBackend for Startup<B> {
     fn len(&self) -> Result<u64, BackendError> {
-        self.0.inner.len()
+        self.0
+            .inner
+            .len()?
+            .checked_sub(self.0.prefix)
+            .ok_or_else(|| io::Error::other("truncated primary").into())
     }
     fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
         let mut state = self.state()?;
@@ -74,7 +84,7 @@ impl<B: StorageBackend> StorageBackend for Startup<B> {
         let within = (offset - start) as usize;
         if !state.enabled || out.is_empty() || out.len() > WINDOW_BYTES - within {
             drop(state);
-            return self.0.inner.read(offset, out);
+            return self.0.inner.read(self.0.prefix + offset, out);
         }
         if let Some(index) = state.windows.iter().position(|window| {
             window.start == start && within.saturating_add(out.len()) <= window.data.len()
@@ -84,9 +94,9 @@ impl<B: StorageBackend> StorageBackend for Startup<B> {
             state.windows.push_back(window);
             return Ok(());
         }
-        let len = match self.0.inner.len() {
+        let len = match self.len() {
             Ok(len) => len,
-            Err(_) => return self.0.inner.read(offset, out),
+            Err(_) => return self.0.inner.read(self.0.prefix + offset, out),
         };
         // Preserve the ordinary backend's exact EOF/error semantics. Small files
         // and reads straddling windows do not benefit from coalescing.
@@ -95,7 +105,7 @@ impl<B: StorageBackend> StorageBackend for Startup<B> {
                 .checked_add(out.len() as u64)
                 .is_none_or(|end| end > len)
         {
-            return self.0.inner.read(offset, out);
+            return self.0.inner.read(self.0.prefix + offset, out);
         }
         let size = (len - start).min(WINDOW_BYTES as u64) as usize;
         let mut window = if state.windows.len() == WINDOWS {
@@ -116,8 +126,13 @@ impl<B: StorageBackend> StorageBackend for Startup<B> {
         // A speculative read may touch an unused/bad neighboring block. If it
         // fails, retry only the bytes the engine actually asked for. Never cache
         // a partial fill or suppress an error on the requested range itself.
-        if self.0.inner.read(start, &mut window.data).is_err() {
-            return self.0.inner.read(offset, out);
+        if self
+            .0
+            .inner
+            .read(self.0.prefix + start, &mut window.data)
+            .is_err()
+        {
+            return self.0.inner.read(self.0.prefix + offset, out);
         }
         out.copy_from_slice(&window.data[within..within + out.len()]);
         state.windows.push_back(window);
@@ -127,21 +142,21 @@ impl<B: StorageBackend> StorageBackend for Startup<B> {
         let mut state = self.state()?;
         if !state.enabled {
             drop(state);
-            return self.0.inner.write(offset, data);
+            return self.0.inner.write(self.0.prefix + offset, data);
         }
         // Recovery updates headers/allocator pages too. Serialize invalidation
         // with reads and invalidate even when a write subsequently fails.
         state.windows.clear();
-        self.0.inner.write(offset, data)
+        self.0.inner.write(self.0.prefix + offset, data)
     }
     fn set_len(&self, len: u64) -> Result<(), BackendError> {
         let mut state = self.state()?;
         if !state.enabled {
             drop(state);
-            return self.0.inner.set_len(len);
+            return self.0.inner.set_len(self.0.prefix + len);
         }
         state.windows.clear();
-        self.0.inner.set_len(len)
+        self.0.inner.set_len(self.0.prefix + len)
     }
     fn sync_data(&self) -> Result<(), BackendError> {
         self.0.inner.sync_data()

@@ -2,7 +2,7 @@
 
 ## Optional enqueue-only recovery
 
-With [enqueue recovery](operations.md#enqueue-recovery) enabled, AUTH, HELLO,
+With [`--recovery-mode enqueue`](operations.md#recovery-modes) enabled, AUTH, HELLO,
 CLIENT SETINFO, PING and SELECT work during startup. Only these writes are
 accepted, with one or more values or pairs per command.
 
@@ -21,6 +21,42 @@ If MULTI returns LOADING, the connection rejects every following command
 through the next argument-free EXEC or DISCARD, inclusive. This also applies
 if recovery finishes mid-pipeline. No queued operation executes. A client
 that sent MULTI alone should send DISCARD or reconnect before retrying.
+
+## Full recovery
+
+`--recovery-mode full` adds these behaviors during replay.
+
+- INFO reports `loading:1`, the compatibility version and the memory policy.
+  Authentication and the existing connection limits still apply.
+- Worker registration, cleanup, work hashes, process signals, iteration state,
+  counters and metrics use the companion database. Heartbeats consume the
+  oldest unexpired signal in their transaction. Expiry clocks keep running.
+- The Busy page can read live work and process details. SSCAN on queues,
+  LLEN on queue keys and ZCARD on schedule, retry and dead use saved data.
+  A maintenance sweep saves changed totals about once a second. Counts
+  can lag or be zero before the first successful sweep.
+  LINDEX on the default queue at -1 returns null during recovery. This keeps
+  the shared statistics query from reading a job before publication.
+- SCRIPT LOAD accepts the normal scheduler scripts. EVALSHA on schedule and
+  retry returns null for an available script until the primary is ready.
+  BRPOP keeps its deadline. Neither path delivers jobs early.
+- RPUSH on a queue and a single score/member ZADD on retry join the producer
+  commands. Their replies count submitted values. The dead job transaction
+  (ZADD followed by score and rank trims) is one replay record. Its temporary
+  EXEC reply is `[1, 0, 0]`. Actual trim counts depend on the recovered data.
+- MULTI queues commands under normal size limits. EXEC accepts worker
+  transactions or complete groups of supported job writes. Unsupported
+  groups fail without applying a prefix, including across publication.
+
+In every persistent mode, reserve `processes`, `process_cleanup`, `dear-leader`,
+Sidekiq process identities and their `:work` and `-signals` keys, and the
+`stat:`, `h|`, `j|` and `it-` prefixes for worker data. Keep worker and
+primary keys in separate commands and transactions, including BRPOP.
+A standard hostname:pid:nonce identity takes priority over a queue name.
+An opaque identity can register only if its primary key is known to be
+unused. New opaque identities may see LOADING until publication. Mixed groups and
+transactional FLUSHDB are rejected. Standalone FLUSHDB clears both stores
+in separate commits. A crash between commits can leave a partial flush.
 
 ## Normal operation
 

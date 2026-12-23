@@ -1,16 +1,55 @@
 # kiqme project handoff
 
-## Enqueue-only recovery
+## Restart reliability
 
-[Opt-in startup admission](operations.md#enqueue-recovery) uses a separate
+[Recovery modes](operations.md#recovery-modes) replace the old boolean.
+The CLI uses `RecoveryCoordinator::paired` in all persistent modes.
+Keep `.ingress` with the primary, even in off mode. Use fresh schema 3 files.
+The primary starts with an immutable pair ID checked before admission,
+including after SIGKILL. Recreate pre-header development databases.
+Use `RecoveryCoordinator::paired` for paired snapshots and live data.
+Standalone `Store::open` rejects either half and paired snapshots.
+Worker state lives in the companion both during replay and afterward.
+Counters and metrics commit there directly, so replay cannot double them.
+See [command boundaries](commands.md#full-recovery) for reserved keys,
+temporary counts and unsupported cross-store operations.
+
+Persistent Sidekiq CI runs the recovery smoke test. For a local run, use
+`cargo build --example recovery_fixture` followed by
+`ruby -I../sidekiq/lib examples/sidekiq_recovery_smoke.rb`. The fixture
+holds publication until the Ruby test has observed live work, started a
+second CLI and exercised the Busy page controls. This needs Rack and its
+session middleware. The standalone benchmark accepts `enqueue` and `full`
+for paired storage. Use `--compare-recovery-modes` in the startup benchmark.
+
+### Paired storage check
+
+Run `cargo run --release --example benchmark_recovery -- full 500 3 12000 4`
+and repeat with `enqueue`. A local run used four producers at 500 jobs/s
+in total, with 12,000 jobs already in the journal. Both modes finished with
+13,500 jobs. The backlog cleared within the three-second sampling window.
+
+| Mode | First enqueue | First heartbeat | Published | Enqueue p99 |
+| --- | ---: | ---: | ---: | ---: |
+| enqueue | 6.0 ms | 991.4 ms | 988 ms | 7.83 ms |
+| full | 4.9 ms | 8.5 ms | 918 ms | 6.99 ms |
+
+Timing starts at replay, after the primary opens. The enqueue run waits for
+publication before sending the first heartbeat. Full sends it immediately.
+This measures one synthetic heartbeat transaction, excluding CLI boot time.
+Use repeated runs on deployment storage before estimating capacity.
+
+## Journal replay
+
+[Opt-in startup admission](operations.md#recovery-modes) uses a separate
 redb journal. In `src/store/ingress.rs`, key zero stores the retired sequence,
-and positive keys hold a DB byte and the original RESP frame. Each primary
+and positive keys hold a DB byte and one or more RESP frames. Each primary
 commit includes a cursor keyed by journal ID. The startup store uses the
 bounded writer for pipeline and cross-connection group commit. Its execution
 gate pauses admission when a short batch reaches the tail. Re-read under
 the gate and hold it through publication to avoid continuous refill.
 
-`RecoveryCoordinator` in `src/store/recovery.rs` owns the temporary store
+`RecoveryCoordinator` in `src/store/recovery.rs` owns the startup route
 and publishes the primary once. The first call to `open_primary` claims
 exclusive startup ownership before opening a file. It returns a non-clonable
 `RecoveryOwner`. Its consuming `recover()` publishes and returns the primary.
@@ -18,11 +57,10 @@ Before publication, `RecoveryOwner::diagnostics()` only exposes metrics
 and committed list lengths. Drop diagnostics before reopening the file.
 After failure, reopen from disk with a fresh coordinator. Early sockets and
 the primary share one INFO and Prometheus registry.
-At cutover the recovery thread detaches the journal from the staging store
-under the admission gate, publishes the primary, then releases the gate
-before closing redb. Even a pending writer holding a staging clone can
-retry on the primary while close runs. Setup commands run without a store
-gate. A rejected MULTI remains inert through EXEC or DISCARD across cutover.
+At cutover the admission gate prevents new appends while the primary
+is published. Pending writers retry unchanged batches on the primary.
+Only standalone journal fixtures close redb at publication. In enqueue
+mode a rejected MULTI remains inert through EXEC or DISCARD across cutover.
 The [coordinator benchmark](recovery-coordinator.md) counts sends before
 publication, including requests that finish after it.
 
@@ -61,8 +99,7 @@ and had mixed results at 13,000 jobs/s. Rerun on deployment storage.
 
 The [1 GiB SIGKILL comparison](startup-enqueue.md) uses the capacity runner
 with `--compare-enqueue-recovery --drain`. Median first enqueue was 0.414 s
-enabled versus 13.551 s disabled. Use the successful LLEN for full readiness
-because PING works during recovery.
+enabled versus 13.551 s disabled. That historical test used LLEN for readiness. Use INFO persistence in full mode.
 
 ## Promotion benchmark
 

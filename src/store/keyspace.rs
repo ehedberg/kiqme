@@ -6,7 +6,7 @@ use std::{collections::hash_map, ops::Deref};
 pub(super) struct Keyspace<'a, 's> {
     raw: &'a mut HashMap<Data, Entry>,
     pub(super) commands: &'a Commands<'s>,
-    db: usize,
+    pub(super) db: usize,
     touched: HashMap<Data, u64>,
 }
 impl<'a, 's> Keyspace<'a, 's> {
@@ -322,8 +322,12 @@ mod tests {
             let expected = image(&after);
             drop(store);
             // Read raw recovered records, before startup expiry can mask missed deletes.
-            let (_disk, loaded) =
-                crate::persistence::Persistence::open(&path, Store::DEFAULT_CACHE_BYTES).unwrap();
+            let (_disk, loaded) = crate::persistence::Persistence::open(
+                &path,
+                Store::DEFAULT_CACHE_BYTES,
+                OpenMode::Standalone,
+            )
+            .unwrap();
             assert_eq!(image(&loaded), expected);
         }
     }

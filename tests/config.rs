@@ -68,8 +68,8 @@ fn metrics_bind_failure_precedes_journal_creation_and_admission() {
             "data",
             "--bind",
             "127.0.0.1:0",
-            "--enqueue-recovery",
-            "true",
+            "--recovery-mode",
+            "enqueue",
             "--metrics-bind",
             &busy.local_addr().unwrap().to_string(),
         ])

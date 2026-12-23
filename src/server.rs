@@ -2,7 +2,7 @@ use crate::resp::{
     Decoder, Limits, Protocol,
     Reply::{self, *},
 };
-use crate::store::{Commands, RecoveryCoordinator, Store};
+use crate::store::{Commands, RecoveryCoordinator, Store, Target, journal_group};
 use crate::transaction::{Transaction, valid_arity};
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
@@ -91,11 +91,8 @@ fn dispatch<'a>(
         b"PING" | b"ECHO" if args.len() == 2 => Bulk(args[1]),
         b"PING" | b"ECHO" => Error("ERR wrong number of arguments"),
         b"CLIENT" if args.len() == 4 && args[1].eq_ignore_ascii_case(b"SETINFO") => Simple("OK"),
-        b"SELECT" if args.len() == 2 => match std::str::from_utf8(args[1])
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-        {
-            Some(i) if i < 16 => {
+        b"SELECT" if args.len() == 2 => match crate::store::selected_db(args[1]) {
+            Some(i) => {
                 *db = i;
                 Simple("OK")
             }
@@ -298,7 +295,10 @@ impl ConnectionState {
                 match cmd.as_slice() {
                     b"MULTI" if transaction.is_some() => Error("ERR MULTI calls can not be nested"),
                     b"MULTI" => {
-                        *transaction = Some(Transaction::default());
+                        *transaction = Some(Transaction {
+                            during_replay: store.admitting(),
+                            ..Default::default()
+                        });
                         Simple("OK")
                     }
                     b"DISCARD" => {
@@ -314,28 +314,51 @@ impl ConnectionState {
                             Error("EXECABORT Transaction discarded because of previous errors.")
                         }
                         Some(tx) => {
-                            // No socket I/O or async waits while the execution gate is held.
-                            // Encode each reply before dropping its owned queued arguments.
-                            output.extend_from_slice(
-                                format!("*{}\r\n", tx.commands.len()).as_bytes(),
-                            );
-                            for args in &tx.commands {
-                                let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                                let reply = dispatch(
-                                    &args,
-                                    protocol,
-                                    id,
-                                    Some(store),
-                                    db,
-                                    auth,
-                                    authenticated,
-                                );
-                                if reply.is_error() {
-                                    store.metrics().error_replies.inc();
+                            let frames: Vec<Vec<&[u8]>> = tx
+                                .commands
+                                .iter()
+                                .map(|args| args.iter().map(Vec::as_slice).collect())
+                                .collect();
+                            let target = match store.plan(*db, &frames, true) {
+                                Ok(target) => target,
+                                Err(reply) => {
+                                    reply.encode(*protocol, &mut output)?;
+                                    return Ok(output);
                                 }
-                                reply.encode(*protocol, &mut output)?;
+                            };
+                            if target == Target::Primary {
+                                if tx.during_replay && !journal_group(&frames) {
+                                    Error(LOADING).encode(*protocol, &mut output)?;
+                                    return Ok(output);
+                                }
+                                if !frames.is_empty() && store.admitting() {
+                                    store.admit(*db, &frames)?.encode(*protocol, &mut output)?;
+                                    return Ok(output);
+                                }
                             }
-                            return Ok(output);
+                            return store.routed(target, |store| {
+                                // No socket I/O or async waits while the execution gate is held.
+                                // Encode each reply before dropping its owned queued arguments.
+                                output.extend_from_slice(
+                                    format!("*{}\r\n", tx.commands.len()).as_bytes(),
+                                );
+                                for args in frames {
+                                    let reply = dispatch(
+                                        &args,
+                                        protocol,
+                                        id,
+                                        Some(store),
+                                        db,
+                                        auth,
+                                        authenticated,
+                                    );
+                                    if reply.is_error() {
+                                        store.metrics().error_replies.inc();
+                                    }
+                                    reply.encode(*protocol, &mut output)?;
+                                }
+                                Ok(output)
+                            });
                         }
                     },
                     _ => unreachable!(),
@@ -375,9 +398,31 @@ impl ConnectionState {
             return Ok(output);
         }
 
-        dispatch(args, protocol, id, Some(store), db, auth, authenticated)
-            .encode(*protocol, &mut output)?;
-        Ok(output)
+        let target = match store.plan(*db, &[args], false) {
+            Ok(target) => target,
+            Err(reply) => {
+                reply.encode(*protocol, &mut output)?;
+                return Ok(output);
+            }
+        };
+        if let Some(worker) = store.companion()
+            && cmd == b"FLUSHDB"
+            && args.len() == 1
+        {
+            worker.with_commands(true, |commands| Ok(commands.execute(*db, &cmd, &[])))?;
+        }
+        if target == Target::Primary
+            && store.admitting()
+            && let Some(reply) = store.during_replay(*db, args)?
+        {
+            reply.encode(*protocol, &mut output)?;
+            return Ok(output);
+        }
+        store.routed(target, |store| {
+            dispatch(args, protocol, id, Some(store), db, auth, authenticated)
+                .encode(*protocol, &mut output)?;
+            Ok(output)
+        })
     }
 }
 
@@ -506,7 +551,13 @@ pub async fn serve_until_shutdown(
                         input.extend_from_slice(&pending);
                         continue;
                     }
-                    let Some(store) = route.primary() else {
+                    let staging = if route.primary().is_none() {
+                        route.full_staging()
+                    } else {
+                        None
+                    };
+                    let recovering = staging.is_some();
+                    let Some(store) = staging.as_ref().or_else(|| route.primary()) else {
                         let consumed = state
                             .recovering(&route, &req, &input, limits, id, &mut output)
                             .await?;
@@ -517,7 +568,8 @@ pub async fn serve_until_shutdown(
                         let mut requests = Vec::new();
                         let mut size = 0;
                         // Only batch complete, already-buffered requests. BRPOP is a barrier.
-                        while let Some(req) = decoder.decode(&input, limits).ok().flatten() {
+                        while let Some(req) = decoder.decode(&input[size..], limits).ok().flatten()
+                        {
                             if !requests.is_empty() && req.args[0].eq_ignore_ascii_case(b"BRPOP") {
                                 break;
                             }
@@ -526,7 +578,6 @@ pub async fn serve_until_shutdown(
                                 req.args.iter().map(|a| a.to_vec()).collect::<Vec<_>>(),
                                 consumed,
                             ));
-                            input.advance(consumed);
                             size += consumed;
                             if requests.len() >= 64 || size >= 256 * 1024 {
                                 break;
@@ -535,6 +586,11 @@ pub async fn serve_until_shutdown(
                         let queued = state.transaction.as_ref().map_or(0, |tx| tx.bytes);
                         let (next, reply) = store
                             .submit(size.saturating_add(queued), move |commands| {
+                                // The publication gate can change hands while queued.
+                                // Leave the entire batch untouched for primary dispatch.
+                                if recovering && !commands.admitting() {
+                                    return Ok((state, None));
+                                }
                                 let mut output = Vec::new();
                                 for (args, consumed) in requests {
                                     let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
@@ -542,11 +598,16 @@ pub async fn serve_until_shutdown(
                                         &state.request(&args, consumed, limits, id, commands)?,
                                     );
                                 }
-                                Ok((state, output))
+                                Ok((state, Some(output)))
                             })
                             .await?;
                         state = next;
-                        output.extend_from_slice(&reply);
+                        if let Some(reply) = reply {
+                            input.advance(size);
+                            output.extend_from_slice(&reply);
+                        } else {
+                            decoder = Decoder::default();
+                        }
                     } else {
                         let consumed = req.consumed;
                         let transaction = req.args[0].eq_ignore_ascii_case(b"EXEC");

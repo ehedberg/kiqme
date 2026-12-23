@@ -282,8 +282,19 @@ impl Keyspace<'_, '_> {
             Err(error) => return error,
         };
         self.purge();
+        let workers = self
+            .commands
+            .companion()
+            .map(|w| w.0.databases[self.db].keys.lock().unwrap());
+        let now = self.commands.now.get();
+        let extra = workers
+            .iter()
+            .flat_map(|m| m.iter())
+            .filter(|(_, v)| v.live(now));
         scan.page(
-            self.iter().map(|(key, entry)| (key.as_slice(), entry)),
+            self.iter()
+                .chain(extra)
+                .map(|(key, entry)| (key.as_slice(), entry)),
             |key, entry| {
                 if scan
                     .key_type

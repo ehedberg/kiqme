@@ -31,6 +31,10 @@
 # Example for persistent storage.
 # data = "./kiqme.redb"
 
+# Persistent startup admission. Keep the .ingress companion alongside data.
+# Choose "off", "enqueue" (producers), or "full" (producers and workers).
+# recovery_mode = "off"
+
 # Persistent database page cache size in bytes (16 MiB).
 # cache_bytes = 16777216
 

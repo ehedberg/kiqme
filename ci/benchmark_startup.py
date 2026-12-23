@@ -29,7 +29,7 @@ def command(image, cache_bytes):
     return args
 
 
-def probe_recovery(server, count, size):
+def probe_recovery(server, count, size, full=False):
     """Measure acknowledgment and data availability on the same connection."""
     client = server.client
     phase = server.phase
@@ -45,6 +45,12 @@ def probe_recovery(server, count, size):
     loading = 0
     while True:
         try:
+            if full:
+                info = client.request("INFO", "persistence").splitlines()
+                if b"loading:1" in info:
+                    raise RuntimeError("LOADING replay in progress")
+                if b"loading:0" not in info:
+                    raise RuntimeError("missing loading field")
             length = client.request("LLEN", "queue:capacity")
             break
         except RuntimeError as error:
@@ -76,6 +82,8 @@ def main():
     parser.add_argument("--drain", action="store_true")
     parser.add_argument("--compare-enqueue-recovery", action="store_true",
                         help="pair off/on restarts, time an enqueue and full readiness")
+    parser.add_argument("--compare-recovery-modes", action="store_true",
+                        help="compare off, enqueue and full on identical file pairs")
     parser.add_argument("--payload-bytes", type=int, default=4096)
     parser.add_argument("--push-batch", type=int, default=32)
     parser.add_argument("--push-pipeline", type=int, default=4)
@@ -145,12 +153,14 @@ def main():
             assert report["snapshot_sha256"] == saved["snapshot_sha256"]
         report["snapshot_bytes"] = source.stat().st_size
         for number in range(args.trials):
-            modes = [False, True] if args.compare_enqueue_recovery else [None]
+            modes = ["off", "enqueue"] if args.compare_enqueue_recovery else [None]
+            if args.compare_recovery_modes:
+                modes = ["off", "enqueue", "full"]
             order = [(cache, mode) for cache in args.cache_mib for mode in modes]
             if number % 2:
                 order.reverse()
             for cache, mode in order:
-                suffix = "" if mode is None else ("-on" if mode else "-off")
+                suffix = "" if mode is None else f"-{mode}"
                 directory = args.output_dir / f"trial-{number}-{cache}{suffix}"
                 directory.mkdir()
                 target_data = directory / "data"
@@ -158,6 +168,9 @@ def main():
                 target = target_data / "kiqme.redb"
                 copy_started = time.monotonic()
                 shutil.copyfile(source, target)
+                companion = target.with_name(target.name + ".ingress")
+                shutil.copyfile(source.with_name(source.name + ".ingress"), companion)
+                companion.chmod(0o600)
                 with target.open("rb") as file:
                     os.fsync(file.fileno())
                     os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
@@ -172,15 +185,15 @@ def main():
                 server_args = command(image, cache * MIB)
                 probe = None
                 if mode is not None:
-                    current["enqueue_recovery"] = mode
-                    server_args.extend(["--enqueue-recovery", str(mode).lower()])
-                    probe = partial(probe_recovery, count=count, size=args.payload_bytes)
+                    current["recovery_mode"] = mode
+                    server_args.extend(["--recovery-mode", mode])
+                    probe = partial(probe_recovery, count=count, size=args.payload_bytes, full=mode == "full")
                 checkpoint()
                 try:
                     server = Container(image["Id"], target_data, name, phase, args.startup_timeout,
                                        server_args, startup_probe=probe)
                     if mode is not None:
-                        assert mode or not phase["loading_replies"]
+                        assert mode != "off" or not phase["loading_replies"]
                         print(f"trial={number}{suffix} enqueue={phase['enqueue_seconds']:.3f}s "
                               f"full={phase['full_seconds']:.3f}s", flush=True)
                     assert server.client.request("LLEN", "queue:capacity") == count
@@ -195,8 +208,7 @@ def main():
                 print(f"cache={cache}MiB trial={number}: startup={phase['startup_seconds']:.3f}s "
                       f"peakRSS={phase['server_peak_rss_bytes']/MIB:.2f}MiB "
                       f"OOM={phase['oom_events']['oom']}", flush=True)
-                if mode:
-                    target.with_name(target.name + ".ingress").unlink()
+                companion.unlink()
                 target.unlink()  # Retain fixture/ledger/evidence, not every full copy.
         report["passed"] = True
         checkpoint()

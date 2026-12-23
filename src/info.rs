@@ -33,6 +33,7 @@ impl Info {
         sections: &[&[u8]],
         keyspace: &str,
         persistent: bool,
+        loading: bool,
     ) -> Reply<'static> {
         let (payload, peak_payload) = self.metrics.dataset_memory();
         let include = |name: &[u8]| includes(sections, name);
@@ -86,7 +87,8 @@ impl Info {
         section(
             "Persistence",
             format!(
-                "loading:0\r\naof_enabled:0\r\nkiqme_persistence_enabled:{}\r\nkiqme_storage_engine:{}\r\nkiqme_durability:{}\r\nkiqme_commits:{}\r\nkiqme_storage_errors:{}\r\nkiqme_commit_seconds:{}\r\n",
+                "loading:{}\r\naof_enabled:0\r\nkiqme_persistence_enabled:{}\r\nkiqme_storage_engine:{}\r\nkiqme_durability:{}\r\nkiqme_commits:{}\r\nkiqme_storage_errors:{}\r\nkiqme_commit_seconds:{}\r\n",
+                u8::from(loading),
                 u8::from(persistent),
                 if persistent { "redb" } else { "memory" },
                 if persistent { "immediate" } else { "none" },
