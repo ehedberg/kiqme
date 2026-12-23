@@ -4,7 +4,15 @@
 
 [Release binaries](../.github/workflows/binaries.yml) packages both static
 Linux musl targets and Apple silicon for published v-prefixed releases.
-Pull requests and manual runs build and smoke-test without publishing.
+The matrix treats Rust warnings as errors and strips symbols before packaging.
+The extracted binaries therefore have fewer symbol names in crash traces.
+Pull requests build and smoke-test without publishing.
+
+To rehearse a release, choose **Actions → Release binaries → Run workflow**.
+Download `kiqme-release-preview` from the run. It contains all three tested
+tarballs labeled `v0.0.0-ci` and the verified `SHA256SUMS-binaries` file.
+Manual runs use read-only permissions and skip attestations and publication.
+Both manual runs and releases check the manifest against the collected archives.
 Run `python3 -m unittest discover -s ci -p 'test_release*.py'` and
 `actionlint .github/workflows/binaries.yml` locally.
 

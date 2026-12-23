@@ -6,6 +6,8 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tarfile
 
 from release_image import upload_missing
@@ -53,6 +55,8 @@ def prepare(directory, tag):
         digest = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
         lines.append(f"{digest}  {filename}\n")
     (directory / CHECKSUMS).write_text("".join(lines))
+    verifier = ["sha256sum", "--strict"] if shutil.which("sha256sum") else ["shasum", "-a", "256"]
+    subprocess.run([*verifier, "-c", CHECKSUMS], cwd=directory, check=True)
     return [CHECKSUMS, *files]
 
 
@@ -61,6 +65,7 @@ if __name__ == "__main__":
     parser.add_argument("tag")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--target", choices=TARGETS)
+    mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     output = Path("dist")
@@ -72,5 +77,6 @@ if __name__ == "__main__":
         release_tag = args.tag if os.environ.get("GITHUB_EVENT_NAME") == "release" else None
         smoke(archive, args.target, FILES, release_tag)
     else:
-        upload_missing(output, prepare(output, args.tag), args.tag,
-                       os.environ["GITHUB_REPOSITORY"], CHECKSUMS)
+        files = prepare(output, args.tag)
+        if args.publish:
+            upload_missing(output, files, args.tag, os.environ["GITHUB_REPOSITORY"], CHECKSUMS)

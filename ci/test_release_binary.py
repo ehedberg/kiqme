@@ -1,6 +1,8 @@
 """Check archive layout and release invariants without publishing."""
 import hashlib
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -49,6 +51,20 @@ class BinaryTest(unittest.TestCase):
                                 "./kiqme --config kiqme.toml --check-config",
                                 "./kiqme --config kiqme.toml"):
                         self.assertIn(cmd, readme.splitlines())
+
+    def test_dry_run_without_github_credentials(self):
+        output = self.directory / "dist"
+        output.mkdir()
+        for target in release.TARGETS:
+            release.package(output, self.tag, target, Path("Cargo.toml"))
+        result = subprocess.run(
+            [sys.executable, Path(release.__file__).resolve(), self.tag, "--dry-run"],
+            cwd=self.directory, env={"PATH": "/usr/bin:/bin"}, check=True,
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.stdout.count(": OK"), 3)
+        self.assertEqual(len(list(output.iterdir())), 4)
+        self.assertTrue((output / release.CHECKSUMS).is_file())
 
     def test_exact_set(self):
         for invalid in ("helm-v1.0.0", "v../bad", "v1.0", "v1.0.0\n"):
