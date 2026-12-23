@@ -3,12 +3,13 @@
 From the extracted directory, run `./kiqme` for an in-memory server on
 `127.0.0.1:6380`. Jobs disappear when the process exits. Stop with Ctrl-C.
 
-For persistence, start with a writable data path instead. Keep both
-`kiqme.redb` and `kiqme.redb.ingress` together across restarts and upgrades.
-Move the data outside the release directory before replacing it.
+For persistence, keep the database in a private directory alongside the
+extracted release. Stop the old server before starting a compatible upgrade
+with the same path. Keep `kiqme.redb` and `kiqme.redb.ingress` together.
 
 ```sh
-./kiqme --data ./kiqme.redb
+mkdir -p -m 700 ../kiqme-data
+./kiqme --data ../kiqme-data/kiqme.redb
 ```
 
 To customize settings, copy `kiqme.toml.example` to `kiqme.toml`, uncomment

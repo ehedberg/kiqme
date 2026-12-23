@@ -4,8 +4,10 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import release_binary as release
+from smoke_binary import check_version
 
 
 class BinaryTest(unittest.TestCase):
@@ -14,6 +16,15 @@ class BinaryTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.directory = Path(tmp.name)
         self.tag = "v1.2.3-rc.1"
+
+    @patch("smoke_binary.subprocess.check_output", return_value="kiqme 1.2.3-rc.1\n")
+    def test_release_version(self, run):
+        check_version("kiqme", None)
+        run.assert_not_called()
+        check_version("kiqme", self.tag)
+        run.assert_called_once_with(["kiqme", "--version"], text=True, timeout=10)
+        with self.assertRaisesRegex(ValueError, "binary reports kiqme 1.2.3-rc.1"):
+            check_version("kiqme", "v1.2.3")
 
     def test_archive(self):
         for target in release.TARGETS:
@@ -33,7 +44,8 @@ class BinaryTest(unittest.TestCase):
                     readme = archive.extractfile(f"{root}/README.md").read().decode()
                     self.assertIn(f"/blob/{self.tag}/docs/operations.md", readme)
                     self.assertNotIn("@TAG@", readme)
-                    for cmd in ("./kiqme --data ./kiqme.redb",
+                    for cmd in ("mkdir -p -m 700 ../kiqme-data",
+                                "./kiqme --data ../kiqme-data/kiqme.redb",
                                 "./kiqme --config kiqme.toml --check-config",
                                 "./kiqme --config kiqme.toml"):
                         self.assertIn(cmd, readme.splitlines())

@@ -69,7 +69,8 @@ if __name__ == "__main__":
 
         binary = Path("target") / args.target / "release/kiqme"
         archive = package(output, args.tag, args.target, binary)
-        smoke(archive, args.target, FILES)
+        release_tag = args.tag if os.environ.get("GITHUB_EVENT_NAME") == "release" else None
+        smoke(archive, args.target, FILES, release_tag)
     else:
         upload_missing(output, prepare(output, args.tag), args.tag,
                        os.environ["GITHUB_REPOSITORY"], CHECKSUMS)

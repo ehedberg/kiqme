@@ -49,19 +49,30 @@ def serve(root, args, request, reply):
                 process.kill()
 
 
-def smoke(path, target, files):
+def check_version(binary, release_tag):
+    if release_tag is None:
+        return
+    actual = subprocess.check_output([binary, "--version"], text=True, timeout=10).strip()
+    expected = f"kiqme {release_tag.removeprefix('v')}"
+    if actual != expected:
+        raise ValueError(f"release {release_tag} requires {expected}, binary reports {actual}")
+
+
+def smoke(path, target, files, release_tag):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / path.name.removesuffix(".tar.gz")
         with tarfile.open(path) as archive:
             expect(archive.getnames(), [f"{root.name}/{f}" for f in files])
             archive.extractall(tmp, filter="data")
         check_target(root / "kiqme", target)
+        check_version(root / "kiqme", release_tag)
         shutil.copy(root / "kiqme.toml.example", root / "kiqme.toml")
         for config in ("kiqme.toml.example", "kiqme.toml"):
             subprocess.run(["./kiqme", "--config", config, "--check-config"],
                            cwd=root, check=True, timeout=10)
         serve(root, [], ["PING"], b"+PONG\r\n")
         serve(root, ["--config", "kiqme.toml"], ["PING"], b"+PONG\r\n")
-        data = ["--data", "./kiqme.redb"]
+        (root.parent / "kiqme-data").mkdir(mode=0o700)
+        data = ["--data", "../kiqme-data/kiqme.redb"]
         serve(root, data, ["LPUSH", "queue:smoke", "job"], b":1\r\n")
         serve(root, data, ["RPOP", "queue:smoke"], b"$3\r\njob\r\n")

@@ -8,6 +8,10 @@ Pull requests and manual runs build and smoke-test without publishing.
 Run `python3 -m unittest discover -s ci -p 'test_release*.py'` and
 `actionlint .github/workflows/binaries.yml` locally.
 
+Before tagging a release, update the package version in Cargo.toml and
+Cargo.lock. Release builds check the extracted binary’s `--version` against
+the tag without its leading `v`. PR and manual runs use a synthetic tag.
+
 For interrupted uploads rerun failed jobs to reuse the tested artifacts.
 The shared uploader checks existing bytes before filling gaps. A full
 rebuild may differ, so investigate conflicts and preserve completed assets.

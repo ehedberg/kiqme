@@ -39,7 +39,14 @@ cd "$dir"
 ```
 
 The default server listens on loopback port 6380 and loses data on exit.
-For persistence use `./kiqme --data ./kiqme.redb` from the first start.
+For persistence, replace the final `./kiqme` command with the following
+so replacing the release directory leaves the database intact.
+
+```sh
+mkdir -p -m 700 ../kiqme-data
+./kiqme --data ../kiqme-data/kiqme.redb
+```
+
 See the extracted README and sample config. The macOS download has no
 Apple Developer ID signature or notarization. Gatekeeper may block it.
 
