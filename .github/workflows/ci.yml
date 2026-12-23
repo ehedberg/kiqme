@@ -41,8 +41,8 @@ jobs:
         run: cargo fmt --check
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Check the acknowledgement verifier's failure cases
-        run: python3 -m unittest discover -s ci -p test_memory_capacity.py
+      - name: Run CI helper tests
+        run: python3 -m unittest discover -s ci
       - name: Run tests
         run: cargo test --locked --all-targets
       - name: Run loopback TCP tests

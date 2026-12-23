@@ -88,6 +88,59 @@ For example, a release named `v0.1.0` publishes the images to
 the multi-architecture tag `v0.1.0`. There is no floating `latest` tag.
 Check the package's visibility before distributing pull instructions.
 
+### Verify a release
+
+Wait for the Production image workflow to succeed. Release assets appear
+before tagging, and tags can appear before signing finishes. The workflow
+uses GitHub OIDC for keyless Cosign signatures on the index and both
+platform manifests. GitHub attestations cover index assembly, each platform
+build and its SPDX SBOM, and the checksum file. Each SBOM inventories the
+final image, so it may omit statically linked Rust dependencies that
+Syft cannot identify.
+
+Run this in an empty directory with Bash, GitHub CLI, Cosign and GNU
+coreutils. Set the tag to the release you intend to deploy.
+
+```bash
+set -euo pipefail
+repo=ehedberg/kiqme
+tag=v0.1.0
+workflow="$repo/.github/workflows/image.yml"
+ref="refs/tags/$tag"
+verify=(--repo "$repo" --signer-workflow "$workflow" --source-ref "$ref")
+
+gh release download "$tag" --repo "$repo" -p SHA256SUMS -p 'kiqme*.json'
+gh attestation verify SHA256SUMS "${verify[@]}"
+sha256sum --check --strict SHA256SUMS
+
+for file in kiqme.index.json kiqme-{amd64,arm64}.manifest.json; do
+  digest=$(sha256sum "$file" | cut -d ' ' -f1)
+  image="ghcr.io/$repo@sha256:$digest"
+  cosign verify --certificate-identity "https://github.com/$workflow@$ref" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image"
+  gh attestation verify "oci://$image" "${verify[@]}"
+  if [[ "$file" != kiqme.index.json ]]; then
+    gh attestation verify "oci://$image" "${verify[@]}" --predicate-type https://spdx.dev/Document/v2.3
+  fi
+  echo "$file  $image"
+done
+```
+
+Deploy the printed index reference by digest for automatic platform selection.
+The manifest and index files are the exact registry bytes. Reformatting
+the JSON changes their digests.
+
+### Retry a failed image publication
+
+Re-run the failed publish job while the original candidate artifacts are
+available (one day). The job checks existing assets byte for byte before
+changing tags. It uploads SHA256SUMS first, then fills in missing files.
+A rebuild can change digests or SBOM timestamps. If the files conflict,
+inspect the existing release and use a new release tag for a different
+build. The workflow preserves completed assets. After checking for conflicts,
+it rechecks and removes only empty `starter` placeholders left by failed
+uploads of expected files.
+
 ## Configuration
 
 Each setting uses the first available value in this order.

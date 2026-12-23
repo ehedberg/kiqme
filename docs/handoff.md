@@ -81,7 +81,13 @@ Only release jobs can write to GHCR. Smoke-test each untagged candidate
 by digest on its native runner. The publish job creates tags from the two
 tested digests and verifies both digests in the final index. Keep the
 single-platform exports free of attestation manifests so each digest
-identifies one image.
+identifies one image. Attach GitHub provenance and SPDX attestations
+separately by digest. The publish job uses `ci/release_image.py` to
+check the dry-run index and resume matching release assets before tagging.
+It retries empty `starter` assets by ID after checking for conflicts.
+It verifies raw tag manifests, signs both platforms and the index with
+keyless Cosign, then attests the index and SHA256SUMS. See [verification
+instructions](operations.md#verify-a-release).
 
 ## Startup configuration
 

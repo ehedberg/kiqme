@@ -48,6 +48,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     strategy: *native
     steps:
       - *checkout
@@ -99,21 +101,51 @@ jobs:
           docker pull "$image"
           python3 ci/smoke_image.py "$image" --arch "$ARCH"
           printf '%s' "$DIGEST" > "digest-$ARCH"
+      - name: Inventory the tested image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: docker:${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: spdx-json
+          output-file: kiqme-${{ matrix.arch }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Attest platform build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Bind the SBOM to the tested digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: kiqme-${{ matrix.arch }}.spdx.json
+          push-to-registry: true
+          create-storage-record: false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-${{ matrix.arch }}
-          path: digest-${{ matrix.arch }}
+          path: |
+            digest-${{ matrix.arch }}
+            kiqme-${{ matrix.arch }}.spdx.json
           if-no-files-found: error
           retention-days: 1
 
   publish:
     name: Tag tested images on GHCR
     needs: candidate
+    concurrency: release-image-${{ github.event.release.tag_name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      contents: write
       packages: write
+      id-token: write
+      attestations: write
     steps:
+      - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digest-*
@@ -121,22 +153,22 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - *login
       - *metadata
-      - name: Tag the tested manifests and verify the release index
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Check and resume release assets, then tag, verify and sign images
+        id: release
         env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           TAG: ${{ steps.meta.outputs.tags }}
-        run: |
-          set -euo pipefail
-          image="${TAG%:*}"
-          amd64=$(<digest-amd64)
-          arm64=$(<digest-arm64)
-          for digest in "$amd64" "$arm64"; do
-            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          done
-          docker buildx imagetools create --prefer-index=false -t "$TAG-amd64" "$image@$amd64"
-          docker buildx imagetools create --prefer-index=false -t "$TAG-arm64" "$image@$arm64"
-          docker buildx imagetools create -t "$TAG" "$image@$amd64" "$image@$arm64"
-          docker buildx imagetools inspect --raw "$TAG" |
-            jq -e --arg amd64 "$amd64" --arg arm64 "$arm64" '
-              [.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort ==
-              [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]'
-          printf 'Published %s for linux/amd64 and linux/arm64.\n' "$TAG" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 ci/release_image.py
+      - name: Attest index assembly
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.release.outputs.image }}
+          subject-digest: ${{ steps.release.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Attest release checksums
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: SHA256SUMS
