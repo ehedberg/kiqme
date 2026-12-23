@@ -8,7 +8,7 @@ by its UID or a shared storage identifier. The ClusterIP defaults to 6379 and ta
 6380. Helm retains the generated password and storage by default. Offline
 rendering requires an existing Secret. See the chart guide for recovery.
 
-The first chart release is pending. Chart 0.1.0 targets server
+Chart 0.1.0 is available from GHCR and targets server
 `v0.2.0-alpha.1`, which supports all three recovery modes. PR tests
 build the current checkout. Tag tests pull the chart's pinned server version.
 
@@ -29,9 +29,11 @@ kind delete cluster --name kiqme-chart
 ```
 
 To release, bump Chart.yaml independently of the server and push the
-matching Git tag (for example, `helm-v0.1.0`). The Helm workflow tests
-the package before publishing the same archive to GHCR. Avoid creating
-a GitHub Release for chart tags because that triggers the image workflow.
+matching Git tag (for example, `helm-v0.1.0`), or create that tag when
+publishing a GitHub Release. The tag push triggers the Helm workflow, which
+tests the package before publishing the same archive to GHCR. Publishing
+release notes for an existing tag does not push it again. The Production
+image workflow skips its jobs for chart releases.
 Verify public package visibility and the chart quickstart from a clean
 namespace with no registry credentials before announcing it.
 

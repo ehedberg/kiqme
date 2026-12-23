@@ -105,7 +105,8 @@ Keep the container stop timeout longer than kiqme's configured shutdown
 deadline (30 seconds by default). See [graceful shutdown](#graceful-shutdown).
 
 The Production image workflow builds and smoke-tests natively on Linux
-amd64 and arm64. Only published GitHub releases write to GHCR. BuildKit
+amd64 and arm64. Only published GitHub releases with server tags such as
+`v0.2.0-alpha.1` publish images to GHCR. Chart releases skip image jobs. BuildKit
 uploads each candidate without a tag. Each native runner pulls its candidate
 by digest and smoke-tests it. A failed test can leave untagged images in GHCR.
 After both pass, the workflow uses those same digests without rebuilding.

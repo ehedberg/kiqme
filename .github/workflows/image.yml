@@ -41,7 +41,8 @@ jobs:
       - run: python3 ci/smoke_image.py kiqme:ci --arch "${{ matrix.arch }}"
 
   candidate:
-    if: github.event_name == 'release'
+    # GitHub also publishes releases for Helm tags. Filter before matrix expansion.
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     name: Test release candidate / ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20

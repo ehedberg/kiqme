@@ -6,18 +6,14 @@ needs a writable volume at /data. Allow 40 seconds for termination.
 
 ## Install
 
-The first chart release is pending. To install from a checkout using the
-published `v0.2.0-alpha.1` server image, run this from the repository root:
-
-```sh
-helm install kiqme ./charts/kiqme --wait
-```
-
-Once chart 0.1.0 is published, install it in an existing namespace:
+Install chart 0.1.0 in an existing namespace. It uses server `v0.2.0-alpha.1`.
 
 ```sh
 helm install kiqme oci://ghcr.io/ehedberg/charts/kiqme --version 0.1.0 --wait
 ```
+
+To test a local checkout, run `helm install kiqme ./charts/kiqme --wait`
+from the repository root instead.
 
 Choose a release name starting with a lowercase letter and containing only
 lowercase letters, digits and hyphens. Use it as the ClusterIP hostname. The Service
