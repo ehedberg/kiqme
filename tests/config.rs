@@ -55,3 +55,27 @@ fn inspection_rejects_invalid_settings_before_output() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires loopback TCP sockets"]
+fn metrics_bind_failure_precedes_journal_creation_and_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let result = kiqme()
+        .current_dir(dir.path())
+        .args([
+            "--data",
+            "data",
+            "--bind",
+            "127.0.0.1:0",
+            "--enqueue-recovery",
+            "true",
+            "--metrics-bind",
+            &busy.local_addr().unwrap().to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(!dir.path().join("data.ingress").exists());
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("accepting enqueues"));
+}

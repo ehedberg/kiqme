@@ -7,6 +7,7 @@ for the owned copy after fsync, never globally. Optional --drain checks all jobs
 """
 import argparse
 import copy
+from functools import partial
 import hashlib
 import json
 import math
@@ -16,13 +17,52 @@ import secrets
 import shutil
 import time
 
-from memory_capacity import Container, LIMIT, MIB, collect_and_remove, docker, drain, enqueue, save
+from benchmark_lists import frame
+from memory_capacity import (
+    Container, LIMIT, MIB, collect_and_remove, docker, drain, enqueue, payload, save,
+)
 
 
 def command(image, cache_bytes):
     args = list(image["Config"]["Cmd"])
     args[args.index("--cache-bytes") + 1] = str(cache_bytes)
     return args
+
+
+def probe_recovery(server, count, size):
+    """Measure acknowledgment and data availability on the same connection."""
+    client = server.client
+    phase = server.phase
+    marker = payload(secrets.token_hex(8), 0, size)
+    sent = time.monotonic()
+    client.sock.sendall(frame("SADD", "queues", "probe") +
+                        frame("LPUSH", "queue:probe", marker))
+    if (client.reply(), client.reply()) != (1, 1):
+        raise RuntimeError("incorrect recovery probe acknowledgment")
+    ack = time.monotonic()
+    phase["enqueue_seconds"] = ack - server.started
+    phase["pipeline_seconds"] = ack - sent
+    loading = 0
+    while True:
+        try:
+            length = client.request("LLEN", "queue:capacity")
+            break
+        except RuntimeError as error:
+            if not str(error).startswith("LOADING "):
+                raise
+            loading += 1
+            if time.monotonic() - server.started > server.startup_timeout:
+                raise TimeoutError("full recovery exceeded deadline") from error
+            time.sleep(.01)
+    phase["full_seconds"] = time.monotonic() - server.started
+    phase["loading_replies"] = loading
+    if length != count:
+        raise RuntimeError("unexpected recovered queue length")
+    if (client.request("SISMEMBER", "queues", "probe") != 1
+            or client.request("RPOP", "queue:probe") != marker
+            or client.request("LLEN", "queue:probe") != 0):
+        raise RuntimeError("recovery probe missing, duplicated or corrupted")
+    phase["probe_verified"] = True
 
 
 def main():
@@ -34,6 +74,8 @@ def main():
     parser.add_argument("--cache-mib", type=int, nargs="+", default=[8, 16, 32, 64])
     parser.add_argument("--trials", type=int, default=1)
     parser.add_argument("--drain", action="store_true")
+    parser.add_argument("--compare-enqueue-recovery", action="store_true",
+                        help="pair off/on restarts, time an enqueue and full readiness")
     parser.add_argument("--payload-bytes", type=int, default=4096)
     parser.add_argument("--push-batch", type=int, default=32)
     parser.add_argument("--push-pipeline", type=int, default=4)
@@ -103,9 +145,13 @@ def main():
             assert report["snapshot_sha256"] == saved["snapshot_sha256"]
         report["snapshot_bytes"] = source.stat().st_size
         for number in range(args.trials):
-            order = args.cache_mib if number % 2 == 0 else list(reversed(args.cache_mib))
-            for cache in order:
-                directory = args.output_dir / f"trial-{number}-{cache}"
+            modes = [False, True] if args.compare_enqueue_recovery else [None]
+            order = [(cache, mode) for cache in args.cache_mib for mode in modes]
+            if number % 2:
+                order.reverse()
+            for cache, mode in order:
+                suffix = "" if mode is None else ("-on" if mode else "-off")
+                directory = args.output_dir / f"trial-{number}-{cache}{suffix}"
                 directory.mkdir()
                 target_data = directory / "data"
                 target_data.mkdir()
@@ -122,11 +168,21 @@ def main():
                 report["trials"].append(current)
                 phase = {"name": "recovery"}
                 current["phase"] = phase
-                name = f"kiqme-startup-{run_id}-{number}-{cache}"
+                name = f"kiqme-startup-{run_id}-{number}-{cache}{suffix}"
+                server_args = command(image, cache * MIB)
+                probe = None
+                if mode is not None:
+                    current["enqueue_recovery"] = mode
+                    server_args.extend(["--enqueue-recovery", str(mode).lower()])
+                    probe = partial(probe_recovery, count=count, size=args.payload_bytes)
                 checkpoint()
                 try:
                     server = Container(image["Id"], target_data, name, phase, args.startup_timeout,
-                                       command(image, cache * MIB))
+                                       server_args, startup_probe=probe)
+                    if mode is not None:
+                        assert mode or not phase["loading_replies"]
+                        print(f"trial={number}{suffix} enqueue={phase['enqueue_seconds']:.3f}s "
+                              f"full={phase['full_seconds']:.3f}s", flush=True)
                     assert server.client.request("LLEN", "queue:capacity") == count
                     if args.drain:
                         drain(server, ledger, args, current["stage"], checkpoint)
@@ -139,6 +195,8 @@ def main():
                 print(f"cache={cache}MiB trial={number}: startup={phase['startup_seconds']:.3f}s "
                       f"peakRSS={phase['server_peak_rss_bytes']/MIB:.2f}MiB "
                       f"OOM={phase['oom_events']['oom']}", flush=True)
+                if mode:
+                    target.with_name(target.name + ".ingress").unlink()
                 target.unlink()  # Retain fixture/ledger/evidence, not every full copy.
         report["passed"] = True
         checkpoint()

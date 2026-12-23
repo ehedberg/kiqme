@@ -1,5 +1,56 @@
 # Running kiqme
 
+## Enqueue recovery
+
+Use `--data live.redb --enqueue-recovery true` (TOML `enqueue_recovery = true`,
+environment `KIQME_ENQUEUE_RECOVERY=true`). Default is off. Use only with
+dedicated Sidekiq keys and clients that tolerate [temporary reply semantics](commands.md#optional-enqueue-only-recovery).
+PING succeeds before execution is ready. Check the listening log event for
+full readiness. The server binds the metrics socket before accepting jobs.
+The HTTP handler and snapshot processing start after replay. INFO and
+Prometheus include connections and network activity from early admission.
+On fatal startup failure the server cancels pending socket I/O. A process
+watchdog enforces the shutdown timeout even if a blocking recovery task
+prevents runtime teardown. A producer that loses its connection may have
+an unacknowledged committed write.
+
+Keep `live.redb.ingress` on durable storage beside the primary, with space for
+all incoming jobs. On Unix, kiqme creates the journal with mode `0600`
+(subject to umask) and removes group and other access on reopen. It syncs
+the journal directory before accepting jobs and the primary directory
+before retiring journal entries. Each accepted command commits to the
+journal before its reply. Startup drains an existing journal even if early
+admission is disabled. With admission disabled, startup leaves a missing
+journal absent.
+
+Reserve the `.ingress` path for kiqme. Startup rejects foreign files and
+symbolic links. On Unix it also rejects hard-linked journals. After an
+unclean journal shutdown, kiqme first checks a private copy in the same
+directory because redb must repair the file to read its schema. Allow
+temporary space for another copy of the journal. This can delay admission
+after a crash during recovery.
+
+Keep both files together across restarts. Restore snapshots to a fresh path
+without an old journal. A snapshot excludes later ingress. Never run multiple
+instances against the same data or use aliases for its path.
+If the primary cursor is below the journal’s retired sequence or above its
+tail recorded before admission, startup stops before replay. Both checks
+must pass before kiqme clears the saved tail, even across repeated restores.
+Preserve both files, including any newly acknowledged jobs, and reconcile
+the mismatched copies before restarting. The cursor check cannot identify every mismatched backup.
+
+A primary open error or incompatible key type stops startup. Preserve both
+files and resolve the underlying problem before retrying. Pipelines and concurrent
+clients can share a durable journal commit. Replay commits up to 128 commands
+per primary transaction with their sequence cursor. Only cleanup of rows
+already committed to the primary can be deferred. After a crash those rows
+may reappear and the primary cursor prevents replaying them twice. Sustained
+traffic can still delay full readiness. See the [cutover measurements](recovery-close.md).
+After the final durable flush, the recovery thread publishes the primary
+and lets queued producers retry before closing the journal. A
+`journal_close_failed` warning means the next startup may need to repair
+the journal. A client retry after losing a reply can still enqueue twice.
+
 ## Container image
 
 Build a local image with `docker build -t kiqme:local .`. The production image
@@ -249,7 +300,10 @@ its children's execution; BRPOP sums completed queue checks and excludes encodin
 Intentional producer waits have a separate `kiqme_blocking_wait_seconds` histogram
 and do not trigger slow-operation logs. `kiqme_operation_seconds{phase="gate"}`
 measures execution-gate acquisition, `phase="writer_queue"` measures persistent
-admission/scheduling, and `phase="commit"` measures redb's durable finish. These
+admission/scheduling, and `phase="commit"` measures redb's durable finish.
+The commit histogram includes durable enqueue groups and primary replay
+batches. Journal housekeeping is excluded. The configured slow-operation
+threshold applies from the start of enqueue admission. These
 measurements are not an end-to-end client latency histogram; execution in a group
 can precede its shared commit, and phases can overlap across requests.
 

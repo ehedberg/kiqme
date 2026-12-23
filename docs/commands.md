@@ -1,5 +1,29 @@
 # Redis command compatibility
 
+## Optional enqueue-only recovery
+
+With [enqueue recovery](operations.md#enqueue-recovery) enabled, AUTH, HELLO,
+CLIENT SETINFO, PING and SELECT work during startup. Only these writes are
+accepted, with one or more values or pairs per command.
+
+- `SADD queues member ...`
+- `LPUSH queue:<name> value ...`
+- `ZADD schedule score member ...` with finite scores and no options
+
+The integer reply counts submitted values or pairs, including duplicates.
+It cannot report the resulting length or the number of new members.
+Sidekiq's `Client#raw_push` ignores these pipeline results and propagates
+errors. Pipelines remain independent commands. BRPOP waits through recovery
+with its original deadline and returns the usual RESP2 null array or RESP3
+null on timeout. Other data commands and MULTI return LOADING.
+
+If MULTI returns LOADING, the connection rejects every following command
+through the next argument-free EXEC or DISCARD, inclusive. This also applies
+if recovery finishes mid-pipeline. No queued operation executes. A client
+that sent MULTI alone should send DISCARD or reconnect before retrying.
+
+## Normal operation
+
 - Connection and database commands: AUTH (password or username/password), HELLO 2/3 (AUTH and SETNAME options), CLIENT SETINFO, PING, ECHO,
   SELECT (0–15), FLUSHDB, INFO (supported sections: Server, Clients, Memory,
   Persistence, Stats, Replication, Keyspace; DEFAULT/ALL/EVERYTHING select

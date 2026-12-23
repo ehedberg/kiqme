@@ -51,6 +51,7 @@ settings! {
     max_frame: usize = Limits::default().frame_bytes, "BYTES";
     max_args: usize = Limits::default().arguments, "COUNT";
     data: Option<String> = None, "PATH";
+    enqueue_recovery: bool = false, "true|false";
     #[cfg(unix)]
     snapshot_dir: Option<std::path::PathBuf> = None, "DIR";
     cache_bytes: usize = Store::DEFAULT_CACHE_BYTES, "BYTES";
@@ -157,6 +158,9 @@ impl Config {
     }
 
     fn validate(&self) -> io::Result<()> {
+        if self.enqueue_recovery && self.data.is_none() {
+            return Err(invalid("--enqueue-recovery requires --data"));
+        }
         if self.max_frame == 0
             || self.max_args == 0
             || self.cache_bytes == 0
@@ -250,6 +254,17 @@ mod tests {
     }
 
     #[test]
+    fn recovery_requires_persistence() {
+        assert!(!load(&[], &[]).unwrap().enqueue_recovery);
+        assert!(load(&["--enqueue-recovery", "true"], &[]).is_err());
+        assert!(
+            load(&["--data", "db"], &[("KIQME_ENQUEUE_RECOVERY", "true")])
+                .unwrap()
+                .enqueue_recovery
+        );
+    }
+
+    #[test]
     fn precedence_is_per_setting() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("server.toml");
@@ -297,6 +312,7 @@ mod tests {
             ("max_frame", "8192"),
             ("max_args", "42"),
             ("data", "db"),
+            ("enqueue_recovery", "true"),
             ("cache_bytes", "2048"),
             ("max_connections", "7"),
             ("metrics_bind", "localhost:9999"),
@@ -314,7 +330,7 @@ mod tests {
         for (key, value) in entries {
             args.extend([format!("--{}", key.replace('_', "-")), value.to_string()]);
             vars.push((format!("KIQME_{}", key.to_ascii_uppercase()), value));
-            let literal = if value.parse::<u64>().is_ok() {
+            let literal = if value.parse::<u64>().is_ok() || value.parse::<bool>().is_ok() {
                 value.to_string()
             } else {
                 format!("'{value}'")
@@ -340,6 +356,7 @@ mod tests {
             assert_eq!(c.max_frame, 8192);
             assert_eq!(c.max_args, 42);
             assert_eq!(c.data.as_deref(), Some("db"));
+            assert!(c.enqueue_recovery);
             assert_eq!(c.cache_bytes, 2048);
             assert_eq!(c.max_connections, 7);
             assert_eq!(c.metrics_bind.as_deref(), Some("localhost:9999"));

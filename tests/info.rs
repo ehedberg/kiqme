@@ -190,7 +190,10 @@ async fn info_in_exec_sees_prior_writes_and_expired_keys_are_excluded() {
 }
 
 fn metric(store: &Store, name: &str) -> f64 {
-    let text = store.prometheus_metrics();
+    metric_value(&store.prometheus_metrics(), name)
+}
+
+fn metric_value(text: &str, name: &str) -> f64 {
     text.lines()
         .find_map(|line| line.strip_prefix(&format!("{name} ")))
         .unwrap_or_else(|| panic!("missing metric {name}"))
@@ -460,4 +463,61 @@ async fn incremental_logical_accounting_handles_collection_updates_and_reopen() 
             assert_eq!(metric(&store, "kiqme_dataset_logical_peak_bytes"), 14.);
         }
     }
+}
+
+#[tokio::test]
+async fn early_socket_and_pending_pop_follow_shared_telemetry_after_cutover() {
+    use kiqme::{server::serve_until_shutdown, store::RecoveryCoordinator};
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("journal");
+    let route = RecoveryCoordinator::loading(&journal).unwrap();
+    let (mut client, server) = io::duplex(4096);
+    let task = tokio::spawn(serve_until_shutdown(
+        server,
+        Default::default(),
+        1,
+        route.clone(),
+        Default::default(),
+        Default::default(),
+    ));
+    send(&mut client, "PING\nSADD queues q\nBRPOP queue:q 0").await;
+    expect(&mut client, "+PONG\r\n:1\r\n").await;
+    let owner = route
+        .open_primary(dir.path().join("primary"), Store::DEFAULT_CACHE_BYTES)
+        .unwrap();
+    let snapshot = owner.diagnostics().prometheus_metrics();
+    assert_eq!(metric_value(&snapshot, "kiqme_connected_clients"), 1.);
+    assert_eq!(
+        metric_value(&snapshot, "kiqme_requests_total{command=\"SADD\"}"),
+        1.
+    );
+    let bytes = metric_value(&snapshot, "kiqme_network_input_bytes_total");
+    assert!(bytes > 0.);
+    let primary = owner.recover().unwrap();
+    // An indefinitely blocked client must not keep the journal file locked.
+    drop(RecoveryCoordinator::loading(&journal).unwrap());
+    let mut producer = connect(&primary);
+    send(&mut producer, "LPUSH queue:q x").await;
+    expect(&mut producer, ":1\r\n").await;
+    expect(&mut client, "*2\r\n$7\r\nqueue:q\r\n$1\r\nx\r\n").await;
+    assert_eq!(
+        fields(&info(&mut client, "INFO clients").await)["connected_clients"],
+        "2"
+    );
+    let before = metric(&primary, "kiqme_network_input_bytes_total");
+    assert!(before > bytes);
+    send(&mut client, "PING").await;
+    expect(&mut client, "+PONG\r\n").await;
+    assert_eq!(
+        metric(&primary, "kiqme_network_input_bytes_total"),
+        before + 14.
+    );
+    assert_eq!(
+        metric(&primary, "kiqme_requests_total{command=\"BRPOP\"}"),
+        1.
+    );
+    assert_eq!(metric(&primary, "kiqme_blocked_clients"), 0.);
+    drop(client);
+    task.await.unwrap().unwrap();
+    assert_eq!(metric(&primary, "kiqme_connected_clients"), 1.);
 }

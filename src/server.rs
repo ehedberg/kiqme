@@ -2,7 +2,7 @@ use crate::resp::{
     Decoder, Limits, Protocol,
     Reply::{self, *},
 };
-use crate::store::{Commands, Store};
+use crate::store::{Commands, RecoveryCoordinator, Store};
 use crate::transaction::{Transaction, valid_arity};
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
@@ -12,7 +12,7 @@ fn dispatch<'a>(
     args: &[&'a [u8]],
     protocol: &mut Protocol,
     id: i64,
-    store: &Commands<'_>,
+    store: Option<&Commands<'_>>,
     db: &mut usize,
     auth: &Authentication,
     authenticated: &mut bool,
@@ -101,10 +101,14 @@ fn dispatch<'a>(
             }
             _ => Error("ERR DB index is out of range"),
         },
-        cmd => store.execute(*db, cmd, &args[1..]),
+        cmd => match store {
+            Some(store) => store.execute(*db, cmd, &args[1..]),
+            None => Error(LOADING),
+        },
     }
 }
 
+const LOADING: &str = "LOADING kiqme is recovering";
 const WRONGPASS: &str = "WRONGPASS invalid username-password pair or user is disabled.";
 
 /// Immutable startup credentials. The configured user has access to all commands and keys.
@@ -146,8 +150,88 @@ struct ConnectionState {
     authenticated: bool,
     protocol: Protocol,
     transaction: Option<Transaction>,
+    rejected_multi: bool,
 }
 impl ConnectionState {
+    // Setup never enters a store execution gate. Only eligible writes
+    // reach the blocking journal writer, with their original wire bytes.
+    async fn recovering(
+        &mut self,
+        route: &RecoveryCoordinator,
+        req: &crate::resp::Request<'_>,
+        input: &[u8],
+        limits: Limits,
+        id: i64,
+        output: &mut Vec<u8>,
+    ) -> io::Result<usize> {
+        let cmd = req.args[0];
+        let start = std::time::Instant::now();
+        let reply = if !self.authenticated
+            && !cmd.eq_ignore_ascii_case(b"HELLO")
+            && !cmd.eq_ignore_ascii_case(b"AUTH")
+        {
+            Error("NOAUTH Authentication required.")
+        } else if cmd.eq_ignore_ascii_case(b"MULTI") {
+            self.rejected_multi = true;
+            Error(LOADING)
+        } else if let Some(n) = Store::enqueue_count(&req.args) {
+            let mut commands = Vec::new();
+            let mut records = Vec::new();
+            let mut replies = Vec::new();
+            let mut size = 0;
+            let mut next = Some((n, req.consumed, cmd));
+            let mut pipeline = Decoder::default();
+            while let Some((count, consumed, name)) = next {
+                let clock = std::time::Instant::now();
+                let mut record = Vec::with_capacity(consumed + 1);
+                record.push(self.db as u8);
+                record.extend_from_slice(&input[size..size + consumed]);
+                records.push(record);
+                Integer(count).encode(self.protocol, &mut replies)?;
+                commands.push((crate::telemetry::command(name), clock.elapsed()));
+                size += consumed;
+                if records.len() >= 64 || size >= 256 * 1024 {
+                    break;
+                }
+                next = pipeline
+                    .decode(&input[size..], limits)
+                    .ok()
+                    .flatten()
+                    .and_then(|r| {
+                        Store::enqueue_count(&r.args).map(|n| (n, r.consumed, r.args[0]))
+                    });
+            }
+            if !route.append(size, records).await? {
+                // Publication won. Decode the same bytes on the primary.
+                return Ok(0);
+            }
+            for (name, elapsed) in commands {
+                route.metrics().request(name, elapsed, false);
+            }
+            output.extend_from_slice(&replies);
+            return Ok(size);
+        } else if cmd.eq_ignore_ascii_case(b"ECHO") {
+            Error(LOADING)
+        } else {
+            dispatch(
+                &req.args,
+                &mut self.protocol,
+                id,
+                None,
+                &mut self.db,
+                &self.auth,
+                &mut self.authenticated,
+            )
+        };
+        route.metrics().request(
+            crate::telemetry::command(cmd),
+            start.elapsed(),
+            reply.is_error(),
+        );
+        reply.encode(self.protocol, output)?;
+        Ok(req.consumed)
+    }
+
     fn request(
         &mut self,
         args: &[&[u8]],
@@ -191,6 +275,7 @@ impl ConnectionState {
             db,
             protocol,
             transaction,
+            ..
         } = self;
         let mut output = Vec::new();
         let cmd = args[0].to_ascii_uppercase();
@@ -236,8 +321,15 @@ impl ConnectionState {
                             );
                             for args in &tx.commands {
                                 let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                                let reply =
-                                    dispatch(&args, protocol, id, store, db, auth, authenticated);
+                                let reply = dispatch(
+                                    &args,
+                                    protocol,
+                                    id,
+                                    Some(store),
+                                    db,
+                                    auth,
+                                    authenticated,
+                                );
                                 if reply.is_error() {
                                     store.metrics().error_replies.inc();
                                 }
@@ -283,7 +375,7 @@ impl ConnectionState {
             return Ok(output);
         }
 
-        dispatch(args, protocol, id, store, db, auth, authenticated)
+        dispatch(args, protocol, id, Some(store), db, auth, authenticated)
             .encode(*protocol, &mut output)?;
         Ok(output)
     }
@@ -327,14 +419,15 @@ pub async fn serve_until_shutdown(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     limits: Limits,
     id: i64,
-    store: Store,
+    route: impl Into<RecoveryCoordinator>,
     auth: std::sync::Arc<Authentication>,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
-    let _connection = store.connection();
+    let route = route.into();
+    let _connection = route.info().connect();
     let mut stream = crate::telemetry::Metered {
         inner: stream,
-        metrics: store.metrics(),
+        metrics: route.metrics(),
     };
     let mut state = ConnectionState {
         authenticated: auth.password.is_none(),
@@ -346,7 +439,11 @@ pub async fn serve_until_shutdown(
     let mut output = Vec::new();
     loop {
         // Stop at read boundaries. Never cancel a submitted commit or its reply.
-        let mut chunk = (&mut input).limit(if store.is_persistent() { 65536 } else { 8192 });
+        let mut chunk = (&mut input).limit(if route.primary().is_some_and(Store::is_persistent) {
+            65536
+        } else {
+            8192
+        });
         let n = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return Ok(()),
@@ -358,6 +455,24 @@ pub async fn serve_until_shutdown(
         loop {
             match decoder.decode(&input, limits) {
                 Ok(Some(req)) => {
+                    // Keep a rejected transaction inert through its terminator,
+                    // even across fragmented reads, BRPOP barriers and cutover.
+                    if state.rejected_multi {
+                        if req.args.len() == 1
+                            && (req.args[0].eq_ignore_ascii_case(b"EXEC")
+                                || req.args[0].eq_ignore_ascii_case(b"DISCARD"))
+                        {
+                            state.rejected_multi = false;
+                        }
+                        route.metrics().request(
+                            crate::telemetry::command(req.args[0]),
+                            std::time::Duration::ZERO,
+                            true,
+                        );
+                        Error(LOADING).encode(state.protocol, &mut output)?;
+                        input.advance(req.consumed);
+                        continue;
+                    }
                     if req.args[0].eq_ignore_ascii_case(b"BRPOP")
                         && state.transaction.is_none()
                         && state.authenticated
@@ -366,7 +481,7 @@ pub async fn serve_until_shutdown(
                         output.clear();
                         let mut pending = BytesMut::new();
                         {
-                            let wait = store.brpop(state.db, &req.args[1..], &shutdown);
+                            let wait = route.brpop(state.db, &req.args[1..], &shutdown);
                             tokio::pin!(wait);
                             let reply = loop {
                                 let mut chunk = (&mut pending).limit(8192);
@@ -391,6 +506,13 @@ pub async fn serve_until_shutdown(
                         input.extend_from_slice(&pending);
                         continue;
                     }
+                    let Some(store) = route.primary() else {
+                        let consumed = state
+                            .recovering(&route, &req, &input, limits, id, &mut output)
+                            .await?;
+                        input.advance(consumed);
+                        continue;
+                    };
                     if store.is_persistent() {
                         let mut requests = Vec::new();
                         let mut size = 0;
@@ -437,8 +559,8 @@ pub async fn serve_until_shutdown(
                 }
                 Ok(None) => break,
                 Err(reason) => {
-                    store.metrics().protocol_errors.inc();
-                    store.metrics().error_replies.inc();
+                    route.metrics().protocol_errors.inc();
+                    route.metrics().error_replies.inc();
                     tracing::debug!(
                         event = "protocol_error",
                         connection_id = id,

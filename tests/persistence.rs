@@ -1,4 +1,7 @@
-use kiqme::{server::serve, store::Store};
+use kiqme::{
+    server::serve_until_shutdown,
+    store::{RecoveryCoordinator, Store},
+};
 use std::path::Path;
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt, DuplexStream},
@@ -6,11 +9,20 @@ use tokio::{
     time::{Duration, sleep, timeout},
 };
 
-fn connect(store: &Store) -> (DuplexStream, JoinHandle<io::Result<()>>) {
+fn connect(
+    store: &(impl Clone + Into<RecoveryCoordinator>),
+) -> (DuplexStream, JoinHandle<io::Result<()>>) {
     let (c, s) = io::duplex(65536);
     (
         c,
-        tokio::spawn(serve(s, Default::default(), 1, store.clone())),
+        tokio::spawn(serve_until_shutdown(
+            s,
+            Default::default(),
+            1,
+            store.clone().into(),
+            Default::default(),
+            Default::default(),
+        )),
     )
 }
 async fn send(c: &mut DuplexStream, commands: &str) {
@@ -187,9 +199,33 @@ fn persistence_child() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let store = Store::open(Path::new(&path)).unwrap();
+        let store = if mode.starts_with("ingress") {
+            RecoveryCoordinator::loading(Path::new(&path)).unwrap()
+        } else {
+            Store::open(Path::new(&path)).unwrap().into()
+        };
         let (mut c, _task) = connect(&store);
-        if mode == "list-journal" {
+        // Keep the primary open until SIGKILL so drop cannot flush cleanup.
+        let mut recovering = None;
+        if mode == "ingress-replay" {
+            let data = Path::new(&path).with_extension("primary");
+            let primary = Store::open(&data).unwrap();
+            let (mut setup, task) = connect(&primary);
+            send(&mut setup, "SET queue:blocked string").await;
+            expect(&mut setup,b"+OK\r\n").await;
+            close(setup,task).await;
+            drop(primary);
+            let owner = store.open_primary(&data, Store::DEFAULT_CACHE_BYTES).unwrap();
+            let jobs = (0..260).map(|i| format!("LPUSH queue:q {i}\n")).collect::<String>();
+            send(&mut c, &(jobs+"LPUSH queue:blocked last")).await;
+            expect(&mut c, &b":1\r\n".repeat(261)).await;
+            // Two complete batches retire. The last one fails on a wrong type.
+            recovering = Some(owner.diagnostics());
+            assert!(owner.recover().is_err());
+        } else if mode == "ingress" {
+            send(&mut c,"SADD queues q\nLPUSH queue:q a b\nZADD schedule 42 job").await;
+            expect(&mut c,b":1\r\n:2\r\n:1\r\n").await;
+        } else if mode == "list-journal" {
             send(&mut c, "RPUSH q a b c\nPEXPIRE q 600000\nRPUSH reset old").await;
             expect(&mut c, b":3\r\n:1\r\n:1\r\n").await;
             send(&mut c, "MULTI\nLPUSH q front\nRPOP q\nLREM q -1 a\nPERSIST q\nRPUSH q tail\nEXEC\nBRPOP q 0\nLPOP reset\nRPUSH reset new").await;
@@ -209,6 +245,7 @@ fn persistence_child() {
             )
             .await;
         }
+        let _keep_open = recovering;
         use std::io::Write;
         println!("KIQME_DURABLE_READY");
         std::io::stdout().flush().unwrap();
@@ -776,4 +813,130 @@ fn empty_snapshot_directory_is_rejected_before_startup() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("invalid arguments"));
     assert!(!dir.path().join("live.redb").exists());
+}
+
+#[tokio::test]
+async fn enqueue_during_recovery_and_resume_on_same_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let loading = RecoveryCoordinator::loading(&dir.path().join("journal")).unwrap();
+    let (mut c, task) = connect(&loading);
+    let (mut worker, worker_task) = connect(&loading);
+    send(&mut c,"SELECT 2\nSADD queues q q\nlpush queue:q a b\nLPUSH queue:q c\nZADD schedule 1 j\nGET x\nLPUSH other x\nZADD schedule NX 1 j\nBRPOP queue:q 0.01").await;
+    expect(&mut c, b"+OK\r\n:2\r\n:2\r\n:1\r\n:1\r\n").await;
+    for _ in 0..3 {
+        expect(&mut c, b"-LOADING kiqme is recovering\r\n").await;
+    }
+    expect(&mut c, b"*-1\r\n").await;
+    send(&mut worker, "HELLO 3\nPING").await;
+    timeout(Duration::from_secs(5), async {
+        let mut hello = Vec::new();
+        while !hello.ends_with(b"+PONG\r\n") {
+            hello.push(worker.read_u8().await.unwrap());
+        }
+    })
+    .await
+    .unwrap();
+    send(&mut worker, "BRPOP queue:q 0.01\nSELECT 2\nBRPOP queue:q 0").await;
+    expect(&mut worker, b"_\r\n").await;
+    expect(&mut worker, b"+OK\r\n").await;
+    assert!(
+        timeout(Duration::from_millis(20), worker.read_u8())
+            .await
+            .is_err()
+    );
+    loading
+        .open_primary(dir.path().join("primary"), Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    expect(&mut worker, b"*2\r\n$7\r\nqueue:q\r\n$1\r\na\r\n").await;
+    send(
+        &mut c,
+        "SCARD queues\nLRANGE queue:q 0 -1\nZCARD schedule\nSELECT 0\nLLEN queue:q",
+    )
+    .await;
+    expect(
+        &mut c,
+        b":1\r\n*2\r\n$1\r\nc\r\n$1\r\nb\r\n:1\r\n+OK\r\n:0\r\n",
+    )
+    .await;
+    close(c, task).await;
+    close(worker, worker_task).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigkill_preserves_acknowledged_ingress_before_primary_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("data.ingress");
+    kill_child(&journal, "ingress");
+    let loading = RecoveryCoordinator::loading(&journal).unwrap();
+    loading
+        .open_primary(dir.path().join("data"), Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    let (mut c, task) = connect(&loading);
+    send(&mut c, "SCARD queues\nLRANGE queue:q 0 -1\nZCARD schedule").await;
+    expect(&mut c, b":1\r\n*2\r\n$1\r\nb\r\n$1\r\na\r\n:1\r\n").await;
+    close(c, task).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sigkill_after_batch_cleanup_restores_exact_order_and_retries_failed_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("data.ingress");
+    kill_child(&journal, "ingress-replay");
+    let data = journal.with_extension("primary");
+    let repair = Store::open(&data).unwrap();
+    let (mut c, task) = connect(&repair);
+    send(&mut c, "LLEN queue:q\nDEL queue:blocked").await;
+    expect(&mut c, b":256\r\n:1\r\n").await;
+    close(c, task).await;
+    drop(repair);
+    let loading = RecoveryCoordinator::loading(&journal).unwrap();
+    let primary = loading
+        .open_primary(&data, Store::DEFAULT_CACHE_BYTES)
+        .unwrap();
+    let probe = primary.diagnostics();
+    assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 256);
+    let (mut c, task) = connect(&loading);
+    send(&mut c, "LPUSH queue:q 260").await;
+    expect(&mut c, b":1\r\n").await;
+    assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 256);
+    primary.recover().unwrap();
+    assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 261);
+    send(&mut c, "LRANGE queue:q 0 -1\nRPOP queue:blocked").await;
+    let mut expected = String::from("*261\r\n");
+    for i in (0..261).rev() {
+        expected.push_str(&format!("${}\r\n{i}\r\n", i.to_string().len()));
+    }
+    expected.push_str("$4\r\nlast\r\n");
+    expect(&mut c, expected.as_bytes()).await;
+    close(c, task).await;
+}
+
+#[tokio::test]
+async fn rejected_transactions_stay_inert_across_cutover_and_brpop() {
+    for end in ["EXEC", "DISCARD"] {
+        let dir = tempfile::tempdir().unwrap();
+        let route = RecoveryCoordinator::loading(&dir.path().join("journal")).unwrap();
+        let (mut c, task) = connect(&route);
+        let loading = b"-LOADING kiqme is recovering\r\n";
+        send(
+            &mut c,
+            &format!("MULTI\nLPUSH queue:q x\nZADD schedule 1 x\n{end}\nMULTI\nSADD queues q"),
+        )
+        .await;
+        expect(&mut c, &loading.repeat(6)).await;
+        let primary = route
+            .open_primary(dir.path().join("primary"), Store::DEFAULT_CACHE_BYTES)
+            .unwrap();
+        primary.recover().unwrap();
+        send(&mut c,&format!("SET outside x\nLPUSH queue:q y\nBRPOP queue:q 0\n{end}\nEXISTS outside queue:q schedule queues\nMULTI\nLPUSH queue:q valid\nEXEC")).await;
+        expect(&mut c, &loading.repeat(4)).await;
+        expect(&mut c, b":0\r\n+OK\r\n+QUEUED\r\n*1\r\n:1\r\n").await;
+        close(c, task).await;
+    }
 }

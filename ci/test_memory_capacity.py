@@ -5,6 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
+from unittest.mock import Mock, patch
+
+from benchmark_startup import probe_recovery
 from memory_capacity import RECORD, drain, enqueue
 
 
@@ -36,6 +39,34 @@ class Container:
 
     def sample(self, _label):
         pass
+
+
+class RecoveryProbe(unittest.TestCase):
+    def server(self, replies):
+        client = Mock()
+        client.reply.side_effect = [1, 1]
+        client.request.side_effect = replies
+        return SimpleNamespace(client=client, phase={}, started=0, startup_timeout=10)
+
+    @patch("benchmark_startup.payload", return_value=b"marker")
+    @patch("benchmark_startup.time.monotonic", side_effect=[1, 2, 3, 4])
+    def test_ack_precedes_full_readiness(self, _clock, _payload):
+        server = self.server([RuntimeError("LOADING recovery"), 99, 1, b"marker", 0])
+        probe_recovery(server, 99, 128)
+        self.assertEqual(server.phase["enqueue_seconds"], 2)
+        self.assertEqual(server.phase["full_seconds"], 4)
+        self.assertEqual(server.phase["loading_replies"], 1)
+        self.assertTrue(server.phase["probe_verified"])
+
+    def test_other_errors_and_incorrect_probe_fail(self):
+        with self.assertRaisesRegex(RuntimeError, "WRONGTYPE"):
+            probe_recovery(self.server([RuntimeError("WRONGTYPE")]), 99, 128)
+        with self.assertRaisesRegex(RuntimeError, "corrupted"):
+            probe_recovery(self.server([99, 1, b"wrong"]), 99, 128)
+        server = self.server([])
+        server.client.reply.side_effect = [1, 0]
+        with self.assertRaisesRegex(RuntimeError, "acknowledgment"):
+            probe_recovery(server, 99, 128)
 
 
 class Verification(unittest.TestCase):
