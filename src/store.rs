@@ -1,3 +1,7 @@
+mod ingress;
+mod recovery;
+use ingress::Ingress;
+pub use recovery::{RecoveryCoordinator, RecoveryOwner};
 mod families;
 mod keyspace;
 use crate::resp::Reply::{self, *};
@@ -13,6 +17,21 @@ use std::{
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+// A synced redb file alone does not make its directory entry durable.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(parent_dir(path))?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
 
 pub(crate) type Data = Vec<u8>;
 #[derive(Clone)]
@@ -75,6 +94,7 @@ struct Database {
 pub struct Store(pub(crate) Arc<Shared>);
 #[derive(Default)]
 pub(crate) struct Shared {
+    ingress: Option<Ingress>,
     writer: OnceLock<crate::writer::Writer>,
     persistence: Option<crate::persistence::Persistence>,
     failed: AtomicBool,
@@ -191,8 +211,22 @@ impl Commands<'_> {
                 .dataset_change(after_bytes, before_bytes);
         }
     }
+    fn timed_commit(&self, finish: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let start = std::time::Instant::now();
+        let result = finish();
+        self.metrics()
+            .phase_result("commit", start.elapsed(), result.is_err());
+        result?;
+        self.metrics().commits.inc();
+        Ok(())
+    }
+
     fn commit(&self) -> io::Result<()> {
         let Some(disk) = &self.store.0.persistence else {
+            // Startup writers share an ingress transaction across the group.
+            if let Some(tx) = self.disk.borrow_mut().take() {
+                self.timed_commit(|| tx.commit().map_err(io::Error::other))?;
+            }
             return Ok(());
         };
         let mut changes = vec![];
@@ -226,13 +260,8 @@ impl Commands<'_> {
         }
         if !changes.is_empty() || self.disk_dirty.get() {
             self.with_disk(|write| crate::persistence::apply(write, &changes))?;
-            let start = std::time::Instant::now();
-            let result = disk.finish(self.disk.borrow_mut().take().unwrap());
-            self.store
-                .metrics()
-                .phase_result("commit", start.elapsed(), result.is_err());
-            result?;
-            self.store.metrics().commits.inc();
+            let tx = self.disk.borrow_mut().take().unwrap();
+            self.timed_commit(|| disk.finish(tx))?;
         }
         Ok(())
     }
@@ -258,10 +287,6 @@ impl Store {
             .as_ref()
             .ok_or_else(|| io::Error::other("snapshot requires persistent storage"))?
             .snapshot(path.as_ref(), || {})
-    }
-
-    pub(crate) fn connection(&self) -> crate::info::Connection {
-        self.0.info.connect()
     }
 
     pub(crate) fn metrics(&self) -> &crate::telemetry::Metrics {
@@ -345,9 +370,16 @@ impl Store {
     /// Open with a bounded redb page cache. This excludes working key metadata,
     /// non-list values, in-flight requests/replies, and storage allocator metadata.
     pub fn open_with_cache(path: impl AsRef<Path>, cache_bytes: usize) -> io::Result<Self> {
-        let (persistence, databases) =
-            crate::persistence::Persistence::open(path.as_ref(), cache_bytes)?;
+        Self::open_with_info(path.as_ref(), cache_bytes, Default::default())
+    }
+    fn open_with_info(
+        path: &Path,
+        cache_bytes: usize,
+        info: Arc<crate::info::Info>,
+    ) -> io::Result<Self> {
+        let (persistence, databases) = crate::persistence::Persistence::open(path, cache_bytes)?;
         let shared = Shared {
+            info,
             persistence: Some(persistence),
             ..Default::default()
         };
@@ -448,80 +480,6 @@ impl Store {
             }
             Ok(())
         })
-    }
-
-    // Subscribe before checking the queues so a concurrent push cannot be lost.
-    pub(crate) async fn brpop(
-        &self,
-        db: usize,
-        args: &[&[u8]],
-        shutdown: &CancellationToken,
-    ) -> io::Result<Option<Reply<'static>>> {
-        let mut observation = crate::telemetry::Brpop::new(self.metrics());
-        let result = self.brpop_inner(db, args, shutdown, &mut observation).await;
-        observation.completed = !matches!(result, Ok(None));
-        result
-    }
-
-    async fn brpop_inner(
-        &self,
-        db: usize,
-        args: &[&[u8]],
-        shutdown: &CancellationToken,
-        observation: &mut crate::telemetry::Brpop<'_>,
-    ) -> io::Result<Option<Reply<'static>>> {
-        if args.len() < 2 {
-            observation.error = true;
-            return Ok(Some(SYNTAX));
-        }
-        let Some(delay) = std::str::from_utf8(args.last().unwrap())
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .and_then(|n| Duration::try_from_secs_f64(n).ok())
-        else {
-            observation.error = true;
-            return Ok(Some(Error("ERR invalid timeout")));
-        };
-        let Some(end) = tokio::time::Instant::now().checked_add(delay) else {
-            observation.error = true;
-            return Ok(Some(NUMBER));
-        };
-        loop {
-            if shutdown.is_cancelled() {
-                return Ok(None);
-            }
-            let changed = self.0.databases[db].changed.notified();
-            let (reply, elapsed) = if self.is_persistent() {
-                let args: Vec<_> = args.iter().map(|a| a.to_vec()).collect();
-                self.submit(args.iter().map(Vec::len).sum(), move |commands| {
-                    let a: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                    commands.begin_command();
-                    let start = std::time::Instant::now();
-                    let reply = commands.execute(db, b"BRPOP", &a);
-                    Ok((reply, start.elapsed()))
-                })
-                .await?
-            } else {
-                self.with_commands(false, |commands| {
-                    let start = std::time::Instant::now();
-                    let reply = commands.execute(db, b"BRPOP", args);
-                    Ok((reply, start.elapsed()))
-                })?
-            };
-            observation.elapsed += elapsed;
-            if !matches!(reply, NullArray) {
-                observation.error = matches!(reply, Error(_) | OwnedError(_));
-                return Ok(Some(reply));
-            }
-            let _blocking = self.metrics().blocked();
-            // Cancel only the empty-queue wait. A submitted pop can already
-            // have removed a job and must deliver its reply.
-            tokio::select! {
-                _ = shutdown.cancelled() => return Ok(None),
-                _ = changed => (),
-                _ = tokio::time::sleep_until(end), if !delay.is_zero() => return Ok(Some(NullArray)),
-            }
-        }
     }
 
     fn execute(
@@ -841,7 +799,7 @@ mod persistence_waiter_tests {
     async fn storage_failure_wakes_blocked_consumers_with_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("store.redb")).unwrap();
-        let worker = store.clone();
+        let worker = RecoveryCoordinator::from(store.clone());
         let wait = tokio::spawn(async move {
             worker
                 .brpop(0, &[b"queue", b"0"], &CancellationToken::new())
@@ -884,6 +842,52 @@ mod group_commit_tests {
             .await
             .unwrap();
     }
+    #[tokio::test]
+    async fn final_replay_holds_admission_and_retries_waiting_pipeline_on_primary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir().unwrap();
+        let route = RecoveryCoordinator::loading(&dir.path().join("journal")).unwrap();
+        let loading = route.staging().unwrap();
+        let primary = route
+            .open_primary(dir.path().join("primary"), Store::DEFAULT_CACHE_BYTES)
+            .unwrap();
+        let push = b"*3\r\n$5\r\nLPUSH\r\n$7\r\nqueue:q\r\n$1\r\nx\r\n";
+        let record = [b"\0".as_slice(), push].concat();
+        loading
+            .with_commands(true, |c| c.append(&[record]))
+            .unwrap();
+        let (waiting, resume) = pause(primary.primary());
+        let recovery = tokio::task::spawn_blocking(move || primary.recover());
+        ready(waiting).await;
+        assert!(loading.0.execution.try_read().is_err());
+
+        let (mut client, server) = tokio::io::duplex(1024);
+        let task = tokio::spawn(crate::server::serve_until_shutdown(
+            server,
+            Default::default(),
+            1,
+            route,
+            Default::default(),
+            CancellationToken::new(),
+        ));
+        client.write_all(&push.repeat(2)).await.unwrap();
+        client.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while loading.0.writer.get().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!task.is_finished());
+        resume.send(()).unwrap();
+        recovery.await.unwrap().unwrap();
+        task.await.unwrap().unwrap();
+        let mut replies = Vec::new();
+        client.read_to_end(&mut replies).await.unwrap();
+        assert_eq!(replies, b":2\r\n:3\r\n");
+    }
+
     #[tokio::test]
     async fn shutdown_waits_for_disconnected_pop_before_closing_storage() {
         use tokio::io::AsyncWriteExt;

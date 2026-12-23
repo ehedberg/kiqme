@@ -56,7 +56,7 @@ def save(path, value):
 
 
 class Container:
-    def __init__(self, image, data, name, phase, startup_timeout, server_args=None):
+    def __init__(self, image, data, name, phase, startup_timeout, server_args=None, startup_probe=None):
         self.name = name
         self.phase = phase
         self.client = None
@@ -101,6 +101,9 @@ class Container:
                     raise TimeoutError("server startup exceeded configured deadline")
                 time.sleep(.05)
         self.phase["startup_seconds"] = time.monotonic() - self.started
+        if startup_probe is not None:
+            # Measure before docker exec adds sampler startup time.
+            startup_probe(self)
         self.sample("ready")
 
     def sample(self, label):

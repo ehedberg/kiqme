@@ -4,3 +4,4 @@
 /kiqme.redb
 
 /ci/__pycache__/
+*.ingress
