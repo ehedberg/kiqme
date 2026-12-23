@@ -21,7 +21,7 @@ repository's release workflow and tag.
 ```bash
 set -euo pipefail
 repo=ehedberg/kiqme
-tag=v0.3.0 # replace with a published tag that has binary assets
+tag=v0.2.0 # replace with a published tag that has binary assets
 platform=linux-x86_64-musl
 dir="kiqme-$tag-$platform"
 archive="$dir.tar.gz"
@@ -157,13 +157,13 @@ deadline (30 seconds by default). See [graceful shutdown](#graceful-shutdown).
 
 The Production image workflow builds and smoke-tests natively on Linux
 amd64 and arm64. Only published GitHub releases with server tags such as
-`v0.2.0-alpha.1` publish images to GHCR. Chart releases skip image jobs. BuildKit
+`v0.2.0` publish images to GHCR. Chart releases skip image jobs. BuildKit
 uploads each candidate without a tag. Each native runner pulls its candidate
 by digest and smoke-tests it. A failed test can leave untagged images in GHCR.
 After both pass, the workflow uses those same digests without rebuilding.
-For example, a release named `v0.1.0` publishes the images to
-`ghcr.io/ehedberg/kiqme` as `v0.1.0-amd64` and `v0.1.0-arm64`, plus
-the multi-architecture tag `v0.1.0`. There is no floating `latest` tag.
+For example, a release named `v0.2.0` publishes the images to
+`ghcr.io/ehedberg/kiqme` as `v0.2.0-amd64` and `v0.2.0-arm64`, plus
+the multi-architecture tag `v0.2.0`. There is no floating `latest` tag.
 Check the package's visibility before distributing pull instructions.
 
 ### Verify a release
@@ -182,7 +182,7 @@ coreutils. Set the tag to the release you intend to deploy.
 ```bash
 set -euo pipefail
 repo=ehedberg/kiqme
-tag=v0.1.0
+tag=v0.2.0
 workflow="$repo/.github/workflows/image.yml"
 ref="refs/tags/$tag"
 verify=(--repo "$repo" --signer-workflow "$workflow" --source-ref "$ref")

@@ -39,7 +39,7 @@ With Helm 4 and a default StorageClass, install one persistent kiqme instance
 in the current namespace.
 
 ```sh
-helm install kiqme oci://ghcr.io/ehedberg/charts/kiqme --version 0.2.0 --wait
+helm install kiqme oci://ghcr.io/ehedberg/charts/kiqme --version 0.1.1 --wait
 ```
 
 The chart exposes `kiqme:6379` inside the cluster and generates a password
