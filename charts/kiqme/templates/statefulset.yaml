@@ -1,3 +1,16 @@
+{{- $image := .Values.image.repository }}
+{{- if .Values.image.tag }}
+  {{- if .Values.image.digest }}
+    {{- fail "Set only one of image.tag and image.digest" }}
+  {{- end }}
+  {{- $image = printf "%s:%s" $image .Values.image.tag }}
+{{- else }}
+  {{- $digest := default (index .Chart.Annotations "kiqme.io/image-digest") .Values.image.digest }}
+  {{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) }}
+    {{- fail "Invalid image index digest" }}
+  {{- end }}
+  {{- $image = printf "%s@%s" $image $digest }}
+{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -24,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: kiqme
-          image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
+          image: {{ $image | quote }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

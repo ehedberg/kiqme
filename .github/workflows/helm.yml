@@ -15,18 +15,31 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      archive-sha: ${{ steps.package.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: bash ci/helm_setup.sh
       - name: Validate and package
+        id: package
         run: |
           bash ci/helm_render.sh
+          bash ci/helm_publish_test.sh
           helm package charts/kiqme
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            test -f "kiqme-${GITHUB_REF_NAME#helm-v}.tgz"
+            archive="kiqme-${GITHUB_REF_NAME#helm-v}.tgz"
+            test -f "$archive"
+            echo "sha=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify pinned server index and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/helm_image.sh kiqme-*.tgz
       - name: Start disposable cluster
         run: |
           curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 -o kind
@@ -37,18 +50,12 @@ jobs:
       - name: Test chart lifecycle
         run: |
           flags=()
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            image=$(helm template sample kiqme-*.tgz --set auth.existingSecret=example \
-              --show-only templates/statefulset.yaml | ruby -ryaml -e '
-                pod = YAML.safe_load(STDIN.read, aliases: true).dig("spec", "template", "spec")
-                puts pod.fetch("containers").first.fetch("image")')
-            docker pull "$image"
-          else
-            image=kiqme:chart-test
-            docker build -t "$image" .
+          # Release tests let Kubernetes pull the pinned index directly.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            docker build -t kiqme:chart-test .
+            ./kind load docker-image kiqme:chart-test
             flags=(--set "image.repository=kiqme,image.tag=chart-test")
           fi
-          ./kind load docker-image "$image"
           bash ci/helm.sh kiqme-*.tgz "${flags[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push'
@@ -58,11 +65,14 @@ jobs:
           if-no-files-found: error
   publish:
     needs: test
+    concurrency: helm-publish-${{ github.ref }}
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,9 +81,32 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: chart
-      - name: Push tested package
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Publish or resume the tested chart by OCI digest
+        id: release
         env:
-          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_SHA: ${{ needs.test.outputs.archive-sha }}
         run: |
-          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          helm push kiqme-*.tgz "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
+          export HELM_REGISTRY_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+          bash ci/helm_publish.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts" \
+            "kiqme-${GITHUB_REF_NAME#helm-v}.tgz" "$ARCHIVE_SHA"
+      - name: Sign the chart manifest with the release workflow identity
+        env:
+          SUBJECT: ${{ steps.release.outputs.chart }}@${{ steps.release.outputs.digest }}
+        run: cosign sign --yes "$SUBJECT"
+      - name: Attest chart archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: kiqme-*.tgz
+      - name: Attest OCI chart manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.release.outputs.chart }}
+          subject-digest: ${{ steps.release.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

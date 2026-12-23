@@ -38,7 +38,8 @@ install_chart() {
   helm install queue "$chart" "${flags[@]}" --wait "$@"
 }
 uninstall_chart() {
-  helm uninstall queue --cascade foreground --wait
+  # Helm 4 watcher can report a still-terminating StatefulSet as an error.
+  helm uninstall queue --cascade foreground --wait=legacy
   # A missing managed Secret can let Helm finish while the old controller exits.
   k wait --for=delete statefulset/queue pod/queue-0 service/queue --timeout=90s
 }
