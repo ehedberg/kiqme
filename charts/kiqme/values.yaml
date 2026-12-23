@@ -1,6 +1,8 @@
 image:
   repository: ghcr.io/ehedberg/kiqme
-  tag: "" # Defaults to Chart.appVersion
+  # Leave both overrides empty to use the chart's multi-platform index.
+  tag: ""
+  digest: ""
 service:
   port: 6379
 persistence:

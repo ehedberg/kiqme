@@ -1,7 +1,9 @@
 apiVersion: v2
 name: kiqme
 description: A durable, single-instance Sidekiq server
-version: 0.1.0
+version: 0.1.1
 appVersion: v0.2.0-alpha.1
 type: application
 home: https://github.com/ehedberg/kiqme
+annotations:
+  kiqme.io/image-digest: sha256:a3cb39d04da277d59ca2ebe1d2e6effb72ac1536613e40fbf6d26f12c48156d4

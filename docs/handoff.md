@@ -8,9 +8,12 @@ by its UID or a shared storage identifier. The ClusterIP defaults to 6379 and ta
 6380. Helm retains the generated password and storage by default. Offline
 rendering requires an existing Secret. See the chart guide for recovery.
 
-Chart 0.1.0 is available from GHCR and targets server
-`v0.2.0-alpha.1`, which supports all three recovery modes. PR tests
-build the current checkout. Tag tests pull the chart's pinned server version.
+Chart 0.1.0 is unsigned. Starting with 0.1.1, update both `appVersion`
+and `annotations.kiqme.io/image-digest` in Chart.yaml when changing servers.
+Use the SHA-256 of the release's `kiqme.index.json` with the `sha256:` prefix.
+PR tests build the checkout. Tag tests verify the rendered image against
+the release index and the image workflow's GitHub attestation, then let
+kind pull it by digest.
 
 Run these from the root with Helm 4, kubectl, kind, Docker, Ruby 3.2+
 and Sidekiq 8.1.6. Use a disposable cluster. The test creates a namespace,
@@ -24,18 +27,21 @@ docker build -t kiqme:chart-test .
 kind load docker-image kiqme:chart-test --name kiqme-chart
 mkdir -p target/helm
 helm package charts/kiqme -d target/helm
-bash ci/helm.sh target/helm/kiqme-0.1.0.tgz --set image.repository=kiqme,image.tag=chart-test
+bash ci/helm.sh target/helm/kiqme-0.1.1.tgz --set image.repository=kiqme,image.tag=chart-test
 kind delete cluster --name kiqme-chart
 ```
 
 To release, bump Chart.yaml independently of the server and push the
-matching Git tag (for example, `helm-v0.1.0`), or create that tag when
+matching Git tag (for example, `helm-v0.1.1`), or create that tag when
 publishing a GitHub Release. The tag push triggers the Helm workflow, which
 tests the package before publishing the same archive to GHCR. Publishing
 release notes for an existing tag does not push it again. The Production
 image workflow skips its jobs for chart releases.
-Verify public package visibility and the chart quickstart from a clean
-namespace with no registry credentials before announcing it.
+The publisher checks the tested archive checksum, pulls the pushed manifest
+by digest and compares the downloaded chart with the archive. It signs that
+digest with keyless Cosign and attests the archive and manifest separately.
+Wait for all steps to succeed. Verify the public pull and the chart guide's
+signed installation steps in a clean namespace before announcing a release.
 
 ## Restart reliability
 

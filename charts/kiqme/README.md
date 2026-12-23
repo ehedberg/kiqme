@@ -6,10 +6,12 @@ needs a writable volume at /data. Allow 40 seconds for termination.
 
 ## Install
 
-Install chart 0.1.0 in an existing namespace. It uses server `v0.2.0-alpha.1`.
+Chart 0.1.1 pins the multi-platform image index for `v0.2.0-alpha.1`.
+Once published, install it in an existing namespace. For a verified install,
+follow the verification steps below instead.
 
 ```sh
-helm install kiqme oci://ghcr.io/ehedberg/charts/kiqme --version 0.1.0 --wait
+helm install kiqme oci://ghcr.io/ehedberg/charts/kiqme --version 0.1.1 --wait
 ```
 
 To test a local checkout, run `helm install kiqme ./charts/kiqme --wait`
@@ -39,6 +41,45 @@ options = {host: "kiqme", port: 6379, password: ENV.fetch("KIQME_PASSWORD")}
 Sidekiq.configure_client { |config| config.redis = options }
 Sidekiq.configure_server { |config| config.redis = options }
 ```
+
+## Verify and install by digest
+
+Starting with 0.1.1, the Helm release workflow signs the OCI manifest using
+keyless Cosign and issues GitHub build attestations for both the manifest
+and the packaged chart. Wait for the workflow to finish before verifying.
+Chart 0.1.0 predates these checks. Helm's `--verify` expects a separate
+OpenPGP provenance file and does not verify these signatures.
+
+Use Bash, Helm 4, Cosign 3 and an authenticated GitHub CLI in an empty
+directory. Resolve the version once, then verify the digest, workflow identity,
+source tag and downloaded bytes before installing. The manifest digest and
+archive checksum cover different objects.
+
+```bash
+set -euo pipefail
+repo=ehedberg/kiqme
+version=0.1.1
+chart=ghcr.io/ehedberg/charts/kiqme
+workflow="$repo/.github/workflows/helm.yml"
+ref="refs/tags/helm-v$version"
+helm pull "oci://$chart" --version "$version" 2>&1 | tee pull.log
+digest=$(awk '$1 == "Digest:" {print $2}' pull.log)
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+
+cosign verify --certificate-identity "https://github.com/$workflow@$ref" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$chart@$digest"
+verify=(--repo "$repo" --signer-workflow "$workflow" --source-ref "$ref")
+gh attestation verify "oci://$chart@$digest" "${verify[@]}"
+gh attestation verify "kiqme-$version.tgz" "${verify[@]}"
+helm install kiqme "oci://$chart@$digest" --wait
+```
+
+You can also install the verified local archive with `helm install kiqme
+./kiqme-0.1.1.tgz --wait`. The chart uses the image index digest recorded
+in the `kiqme.io/image-digest` annotation. Set `image.repository` alone to
+use a mirror of that index. Set `image.digest` to choose another digest or
+`image.tag` to opt into a mutable tag. Image overrides are your responsibility
+to verify. See the [server verification guide](https://github.com/ehedberg/kiqme/blob/main/docs/operations.md#verify-a-release).
 
 ## Storage and passwords
 

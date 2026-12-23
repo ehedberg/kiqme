@@ -10,7 +10,8 @@
       "required": ["repository", "tag"],
       "properties": {
         "repository": {"type": "string", "pattern": "^[a-zA-Z0-9./:_-]+$"},
-        "tag": {"type": "string", "pattern": "^[a-zA-Z0-9._-]*$"}
+        "tag": {"type": "string", "pattern": "^([a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})?$"},
+        "digest": {"type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$"}
       }
     },
     "service": {
