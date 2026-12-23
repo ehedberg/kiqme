@@ -505,6 +505,9 @@ Rust job installs 1.100.1 (including rustfmt/Clippy), then runs fmt, locked
 Clippy/all-target tests and the separate loopback test. Two integration jobs
 use Ruby 4.0.7 and sibling checkouts: baseline Sidekiq commit
 9256a7d9b021845fd2c0d8541e350747a245c81c, and rolling upstream main.
+`ci/sidekiq_container.sh` fetches Sidekiq, installs gems and runs the suite
+inside a digest-pinned Ruby container without runner credentials or Actions
+cache access. Only the diagnostics directory is mounted writable.
 The main job also runs daily so upstream Lua changes can fail CI without
 a kiqme source change. Jobs have read-only contents permission, disabled
 checkout credential persistence, timeouts, and superseded-run cancellation.
@@ -533,7 +536,6 @@ helper (checked first, then written):
 | Action | Initial ref | Release | Commit |
 | --- | --- | --- | --- |
 | actions/checkout | v7 | v7.0.1 | 3d3c42e5aac5ba805825da76410c181273ba90b1 |
-| ruby/setup-ruby | v1 | v1.349.0 | d04e0ade5751d863a3a446549819cebffb0a6973 |
 | actions/upload-artifact | v7 | v7.0.2 | cf430e030ddbb5b0abf93d22962f4752f3646cd9 |
 
 Validation: actionlint, shellcheck, Ruby syntax, action-pin check, all Rust

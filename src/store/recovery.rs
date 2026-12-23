@@ -386,7 +386,8 @@ mod tests {
         });
         wait.await.unwrap();
         let (mut client, server) = tokio::io::duplex(1024);
-        let auth = crate::server::Authentication::new("default", "test");
+        let password = format!("{:016x}", getrandom::u64().unwrap());
+        let auth = crate::server::Authentication::new("default", password.as_bytes());
         let task = tokio::spawn(crate::server::serve_until_shutdown(
             server,
             Default::default(),
@@ -395,7 +396,16 @@ mod tests {
             Arc::new(auth),
             Default::default(),
         ));
-        client.write_all(b"*3\r\n$5\r\nLPUSH\r\n$7\r\nqueue:q\r\n$1\r\nx\r\n*2\r\n$4\r\nAUTH\r\n$4\r\ntest\r\n*2\r\n$6\r\nSELECT\r\n$1\r\n2\r\n*4\r\n$6\r\nCLIENT\r\n$7\r\nSETINFO\r\n$8\r\nLIB-NAME\r\n$1\r\nx\r\n*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n*1\r\n$4\r\nPING\r\n").await.unwrap();
+        let requests = format!(
+            "*3\r\n$5\r\nLPUSH\r\n$7\r\nqueue:q\r\n$1\r\nx\r\n\
+             *2\r\n$4\r\nAUTH\r\n${}\r\n{password}\r\n\
+             *2\r\n$6\r\nSELECT\r\n$1\r\n2\r\n\
+             *4\r\n$6\r\nCLIENT\r\n$7\r\nSETINFO\r\n$8\r\nLIB-NAME\r\n$1\r\nx\r\n\
+             *2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n\
+             *1\r\n$4\r\nPING\r\n",
+            password.len()
+        );
+        client.write_all(requests.as_bytes()).await.unwrap();
         client.shutdown().await.unwrap();
         let mut replies = Vec::new();
         tokio::time::timeout(Duration::from_secs(2), client.read_to_end(&mut replies))
