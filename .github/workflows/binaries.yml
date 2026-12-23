@@ -26,9 +26,6 @@ jobs:
             target: x86_64-unknown-linux-musl
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-          - runner: ${{ github.event_name == 'pull_request' && 'ubuntu-24.04' || 'macos-15' }}
-            target: aarch64-apple-darwin
-            check_only: ${{ github.event_name == 'pull_request' }}
     env:
       TARGET: ${{ matrix.target }}
       RUSTFLAGS: "-D warnings"
@@ -39,18 +36,14 @@ jobs:
           persist-credentials: false
       - name: Test packaging and release retries
         run: python3 -m unittest discover -s ci -p 'test_release*.py'
-      - name: Install Rust target
+      - &install-target
+        name: Install Rust target
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "$TARGET"
-      - name: Check Apple silicon on Linux
-        if: matrix.check_only
-        run: cargo +"$RUST_TOOLCHAIN" check --release --locked --target "$TARGET" --bin kiqme
       - name: Build native release
-        if: ${{ !matrix.check_only }}
         env:
           CARGO_PROFILE_RELEASE_STRIP: symbols
         run: cargo +"$RUST_TOOLCHAIN" build --release --locked --target "$TARGET" --bin kiqme
       - name: Package and test extracted binary
-        if: ${{ !matrix.check_only }}
         run: python3 ci/release_binary.py "$RELEASE_TAG" --target "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
@@ -59,6 +52,19 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
           overwrite: true
+
+  apple-check:
+    name: Check Apple silicon on Linux
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TARGET: aarch64-apple-darwin
+      RUSTFLAGS: "-D warnings"
+    steps:
+      - *checkout
+      - *install-target
+      - run: cargo +"$RUST_TOOLCHAIN" check --release --locked --target "$TARGET" --bin kiqme
 
   dry-run:
     needs: build

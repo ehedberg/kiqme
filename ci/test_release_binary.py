@@ -62,15 +62,15 @@ class BinaryTest(unittest.TestCase):
             cwd=self.directory, env={"PATH": "/usr/bin:/bin"}, check=True,
             capture_output=True, text=True,
         )
-        self.assertEqual(result.stdout.count(": OK"), 3)
-        self.assertEqual(len(list(output.iterdir())), 4)
+        self.assertEqual(result.stdout.count(": OK"), 2)
+        self.assertEqual(len(list(output.iterdir())), 3)
         self.assertTrue((output / release.CHECKSUMS).is_file())
 
     def test_exact_set(self):
         for invalid in ("helm-v1.0.0", "v../bad", "v1.0", "v1.0.0\n"):
             with self.assertRaises(ValueError):
                 release.name(invalid, next(iter(release.TARGETS)))
-        for platform in ("linux-x86_64-musl", "linux-aarch64-musl", "macos-aarch64"):
+        for platform in ("linux-x86_64-musl", "linux-aarch64-musl"):
             with self.assertRaises(ValueError):
                 release.prepare(self.directory, self.tag)
             (self.directory / f"kiqme-{self.tag}-{platform}.tar.gz").write_text(platform)

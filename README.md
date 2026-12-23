@@ -12,13 +12,26 @@ acknowledging them. In a [capacity test](docs/memory-capacity.md), it recovered
 and drained **10 GiB of jobs under a 128 MiB container memory limit** after
 a forced shutdown. The test verified all 2,621,440 payloads.
 
-## Download a standalone binary
+## Download a standalone Linux binary
 
 Choose a tarball from [GitHub Releases](https://github.com/ehedberg/kiqme/releases)
-for Linux x86_64, Linux ARM64 or Apple silicon. Both Linux builds use static musl.
+for Linux x86_64 or ARM64. Both builds use static musl.
 [Verify and extract the archive](docs/operations.md#standalone-binaries), then
 run `./kiqme` from the extracted directory for an in-memory server. The bundled
 README explains persistent storage, configuration and connecting Sidekiq.
+
+## Run on macOS
+
+With Docker Desktop running, start an in-memory server on localhost.
+Docker selects the ARM64 image on Apple silicon and amd64 on Intel Macs.
+
+```sh
+docker run --rm -p 127.0.0.1:6380:6380 ghcr.io/ehedberg/kiqme:v0.2.0-alpha.1
+```
+
+To run natively, install Rust and Cargo, clone this repository and run
+`cargo run --release --locked` from its root. [Connect Sidekiq](#try-it-locally)
+the same way for either option.
 
 ## Install on Kubernetes with Helm
 

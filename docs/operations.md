@@ -2,6 +2,9 @@
 
 ## Standalone binaries
 
+Tarballs are available for Linux. On macOS, [run kiqme with Docker or
+build it with Cargo](../README.md#run-on-macos).
+
 Wait for **Release binaries** to finish on the published release. In a new
 directory, set `tag` to the desired release and choose `platform` using
 `uname -sm`.
@@ -10,7 +13,6 @@ directory, set `tag` to the desired release and choose `platform` using
 | --- | --- |
 | Linux x86_64 | `linux-x86_64-musl` |
 | Linux aarch64 | `linux-aarch64-musl` |
-| Darwin arm64 | `macos-aarch64` |
 
 Run the following with Bash and authenticated GitHub CLI. The checksum
 checks the downloaded bytes. The attestation ties the archive to this
@@ -47,8 +49,7 @@ mkdir -p -m 700 ../kiqme-data
 ./kiqme --data ../kiqme-data/kiqme.redb
 ```
 
-See the extracted README and sample config. The macOS download has no
-Apple Developer ID signature or notarization. Gatekeeper may block it.
+See the extracted README and sample config for more options.
 
 ## Recovery modes
 

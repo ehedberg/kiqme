@@ -15,7 +15,6 @@ from release_image import upload_missing
 TARGETS = {
     "x86_64-unknown-linux-musl": "linux-x86_64-musl",
     "aarch64-unknown-linux-musl": "linux-aarch64-musl",
-    "aarch64-apple-darwin": "macos-aarch64",
 }
 CHECKSUMS = "SHA256SUMS-binaries"
 FILES = ("kiqme", "LICENSE", "kiqme.toml.example", "README.md")

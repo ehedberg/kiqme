@@ -11,16 +11,13 @@ from smoke_image import command, expect
 
 
 def check_target(binary, target):
-    if target == "aarch64-apple-darwin":
-        expect(subprocess.check_output(["lipo", "-archs", binary]).strip(), b"arm64")
-    else:
-        header = subprocess.check_output(["readelf", "-h", binary])
-        machine = b"AArch64" if target.startswith("aarch64") else b"X86-64"
-        if machine not in header:
-            raise ValueError("wrong Linux architecture")
-        linkage = subprocess.check_output(["readelf", "-l", "-d", binary])
-        if b"INTERP" in linkage or b"(NEEDED)" in linkage:
-            raise ValueError("Linux release must be statically linked")
+    header = subprocess.check_output(["readelf", "-h", binary])
+    machine = b"AArch64" if target.startswith("aarch64") else b"X86-64"
+    if machine not in header:
+        raise ValueError("wrong Linux architecture")
+    linkage = subprocess.check_output(["readelf", "-l", "-d", binary])
+    if b"INTERP" in linkage or b"(NEEDED)" in linkage:
+        raise ValueError("Linux release must be statically linked")
 
 
 def serve(root, args, request, reply):
