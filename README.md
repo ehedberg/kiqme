@@ -38,6 +38,12 @@ restarts, start kiqme with a data file from the outset.
 cargo run --release -- --data ./kiqme.redb
 ```
 
+Persistent storage uses a matched pair of files, `kiqme.redb` and
+`kiqme.redb.ingress`. Start with a fresh database for this format.
+Use [`--recovery-mode full`](docs/operations.md#recovery-modes) to let
+Sidekiq workers start, report active jobs and receive quiet or stop requests
+while kiqme recovers. Job delivery resumes after replay.
+
 ## Compatibility and limits
 
 kiqme implements the [Redis commands Sidekiq uses](docs/commands.md) over

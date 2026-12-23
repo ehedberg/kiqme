@@ -1,4 +1,6 @@
+mod companion;
 mod ingress;
+pub(crate) use companion::journal_group;
 mod recovery;
 use ingress::Ingress;
 pub use recovery::{RecoveryCoordinator, RecoveryOwner, StoreDiagnostics};
@@ -95,6 +97,8 @@ pub struct Store(pub(crate) Arc<Shared>);
 #[derive(Default)]
 pub(crate) struct Shared {
     ingress: Option<Ingress>,
+    companion: OnceLock<Store>,
+    full: bool,
     writer: OnceLock<crate::writer::Writer>,
     persistence: Option<crate::persistence::Persistence>,
     failed: AtomicBool,
@@ -262,6 +266,10 @@ impl Commands<'_> {
             self.with_disk(|write| crate::persistence::apply(write, &changes))?;
             let tx = self.disk.borrow_mut().take().unwrap();
             self.timed_commit(|| disk.finish(tx))?;
+            // Never roll back the already durable primary on a summary failure.
+            if let Err(error) = self.store.save_summary(Some(&self.journal.borrow())) {
+                tracing::error!(event="summary_failure",%error,"could not save Busy page statistics");
+            }
         }
         Ok(())
     }
@@ -282,11 +290,30 @@ pub enum SnapshotStatus {
 impl Store {
     /// Blocking point-in-time backup of committed data to a new file.
     pub fn snapshot(&self, path: impl AsRef<Path>) -> io::Result<SnapshotStatus> {
-        self.0
+        let disk = self
+            .0
             .persistence
             .as_ref()
-            .ok_or_else(|| io::Error::other("snapshot requires persistent storage"))?
-            .snapshot(path.as_ref(), || {})
+            .ok_or_else(|| io::Error::other("snapshot requires persistent storage"))?;
+        let views = if let Some(worker) = self.0.companion.get() {
+            use redb::ReadableDatabase;
+            let _primary = self.0.execution.read().unwrap();
+            let _worker = worker.0.execution.read().unwrap();
+            Some((
+                disk.db.begin_read().map_err(io::Error::other)?,
+                worker
+                    .0
+                    .persistence
+                    .as_ref()
+                    .unwrap()
+                    .db
+                    .begin_read()
+                    .map_err(io::Error::other)?,
+            ))
+        } else {
+            None
+        };
+        disk.snapshot(path.as_ref(), views, || {})
     }
 
     pub(crate) fn metrics(&self) -> &crate::telemetry::Metrics {
@@ -328,7 +355,12 @@ impl Store {
         } else {
             String::new()
         };
-        self.0.info.reply(sections, &keyspace, self.is_persistent())
+        self.0.info.reply(
+            sections,
+            &keyspace,
+            self.is_persistent(),
+            self.0.ingress.is_some(),
+        )
     }
 
     fn dataset_sample(&self, now: SystemTime) -> String {
@@ -340,7 +372,17 @@ impl Store {
             let mut live = 0;
             let mut expires = 0;
             let mut ttl = 0u128;
-            for entry in keys.values().filter(|entry| entry.live(now)) {
+            let companion = self
+                .0
+                .companion
+                .get()
+                .map(|s| s.0.databases[i].keys.lock().unwrap());
+            let extra = companion
+                .iter()
+                .flat_map(|m| m.iter())
+                .filter(|(k, _)| !companion::summary_key(k))
+                .map(|(_, e)| e);
+            for entry in keys.values().chain(extra).filter(|entry| entry.live(now)) {
                 live += 1;
                 if let Some(end) = entry.expires {
                     expires += 1;
@@ -378,10 +420,24 @@ impl Store {
         info: Arc<crate::info::Info>,
     ) -> io::Result<Self> {
         let (persistence, databases) = crate::persistence::Persistence::open(path, cache_bytes)?;
+        Self::from_disk(
+            persistence,
+            databases,
+            Shared {
+                info,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn from_disk(
+        persistence: crate::persistence::Persistence,
+        databases: [HashMap<Data, Entry>; 16],
+        base: Shared,
+    ) -> io::Result<Self> {
         let shared = Shared {
-            info,
             persistence: Some(persistence),
-            ..Default::default()
+            ..base
         };
         for (db, keys) in shared.databases.iter().zip(databases) {
             let bytes = keys
@@ -427,7 +483,13 @@ impl Store {
         f: impl FnOnce(&Commands<'_>) -> io::Result<T>,
     ) -> io::Result<T> {
         let run = || {
-            if self.0.failed.load(Ordering::Relaxed) {
+            if self.0.failed.load(Ordering::Relaxed)
+                || self
+                    .0
+                    .companion
+                    .get()
+                    .is_some_and(|w| w.0.failed.load(Ordering::Relaxed))
+            {
                 return Err(io::Error::other(
                     "persistent store unavailable; restart required",
                 ));
@@ -473,6 +535,9 @@ impl Store {
     }
 
     pub fn purge(&self) -> io::Result<()> {
+        if let Some(worker) = self.0.companion.get() {
+            worker.purge()?;
+        }
         self.with_commands(false, |commands| {
             for (db, database) in self.0.databases.iter().enumerate() {
                 let mut raw = database.keys.lock().unwrap();
@@ -1271,7 +1336,7 @@ mod direct_list_tests {
             .persistence
             .as_ref()
             .unwrap()
-            .snapshot(&path, || {
+            .snapshot(&path, None, || {
                 batches += 1;
                 if batches == 1 {
                     assert_eq!(run(&store, b"LPOP", &[b"q"]), b"$1\r\na\r\n");

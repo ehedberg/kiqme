@@ -42,6 +42,13 @@ impl From<Store> for RecoveryCoordinator {
 }
 
 impl RecoveryCoordinator {
+    pub fn paired(path: &Path, full: bool) -> io::Result<Self> {
+        Store::paired(path, full).map(Self::from_staging)
+    }
+    pub(crate) fn full_staging(&self) -> Option<Store> {
+        self.staging().filter(|store| store.0.full)
+    }
+
     pub fn loading(path: &Path) -> io::Result<Self> {
         Store::loading(path).map(Self::from_staging)
     }
@@ -82,6 +89,7 @@ impl RecoveryCoordinator {
             return Err(io::Error::other("recovery already claimed"));
         }
         let primary = Store::open_with_info(path, cache_bytes, self.0.info.clone())?;
+        primary.attach(self.staging().unwrap())?;
         // Repeat on every restart in case a previous directory sync failed.
         // No replay can retire journal rows until this succeeds.
         sync(path)?;
@@ -171,6 +179,7 @@ impl RecoveryOwner {
         })?;
         // The database has already been detached from all staging clones.
         route.0.staging.lock().unwrap().take();
+        primary.with_commands(true, |_| primary.save_summary(None))?;
         Ok(primary)
     }
 }

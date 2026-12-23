@@ -11,11 +11,14 @@ use std::{
 
 const RECORDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kiqme_records");
 const SCHEMA: TableDefinition<u8, u64> = TableDefinition::new("kiqme_schema");
-const VERSION: u64 = 2;
+const VERSION: u64 = 3;
+const PAIR: TableDefinition<u8, u128> = TableDefinition::new("kiqme_pair");
+const WORKERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("snapshot_workers");
+const SIGNALS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("snapshot_signals");
 type Databases = [HashMap<Data, Entry>; 16];
 pub(crate) type Change = (Vec<u8>, Option<Vec<u8>>);
 pub(crate) struct Persistence {
-    db: redb::Database,
+    pub(crate) db: std::sync::Arc<redb::Database>,
     #[cfg(test)]
     pub(crate) commits: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -37,6 +40,7 @@ impl Persistence {
     pub(crate) fn snapshot(
         &self,
         path: &Path,
+        views: Option<(redb::ReadTransaction, redb::ReadTransaction)>,
         mut after_batch: impl FnMut(),
     ) -> io::Result<SnapshotStatus> {
         let parent = path
@@ -54,7 +58,10 @@ impl Persistence {
             ))
             .map_err(error)?;
         // Keep a single source view across tables and destination commits.
-        let read = self.db.begin_read().map_err(error)?;
+        let (read, worker) = match views {
+            Some((data, workers)) => (data, Some(workers)),
+            None => (self.db.begin_read().map_err(error)?, None),
+        };
         let mut write = target.begin_write().map_err(error)?;
         write
             .open_table(SCHEMA)
@@ -62,8 +69,25 @@ impl Persistence {
             .insert(0, VERSION)
             .map_err(error)?;
         let mut bytes = 0;
-        for definition in [RECORDS, crate::disk_list::ELEMENTS] {
-            let source = read.open_table(definition).map_err(error)?;
+        let mut tables = vec![
+            (&read, RECORDS, RECORDS),
+            (
+                &read,
+                crate::disk_list::ELEMENTS,
+                crate::disk_list::ELEMENTS,
+            ),
+        ];
+        if let Some(worker) = &worker {
+            tables.push((worker, RECORDS, WORKERS));
+            tables.push((worker, crate::disk_list::ELEMENTS, SIGNALS));
+            write
+                .open_table(PAIR)
+                .map_err(error)?
+                .insert(1, 1)
+                .map_err(error)?;
+        }
+        for (view, src, definition) in tables {
+            let source = view.open_table(src).map_err(error)?;
             let mut table = write.open_table(definition).map_err(error)?;
             for row in source.iter().map_err(error)? {
                 let (key, value) = row.map_err(error)?;
@@ -106,6 +130,10 @@ impl Persistence {
             .create_with_backend(backend.clone())
             .map_err(error)?;
         backend.finish().map_err(error)?;
+        Self::load(std::sync::Arc::new(db))
+    }
+
+    pub(crate) fn load(db: std::sync::Arc<redb::Database>) -> io::Result<(Self, Databases)> {
         let mut write = db.begin_write().map_err(error)?;
         write
             .set_durability(redb::Durability::Immediate)
@@ -219,6 +247,73 @@ impl Persistence {
             maps,
         ))
     }
+    // A clean file exposes its identity without rebuilding the dataset. Dirty
+    // primaries need redb repair first, so check again before replay in all cases.
+    pub(crate) fn preflight(path: &Path, expected: Option<u128>) -> io::Result<()> {
+        if !path.symlink_metadata()?.is_file() {
+            return Err(invalid());
+        }
+        let db = match redb::Database::builder().open_read_only(path) {
+            Ok(db) => db,
+            Err(redb::DatabaseError::RepairAborted) if expected.is_some() => return Ok(()),
+            Err(e) => return Err(error(e)),
+        };
+        let read = db.begin_read().map_err(error)?;
+        let version = read
+            .open_table(SCHEMA)
+            .map_err(error)?
+            .get(0)
+            .map_err(error)?
+            .map(|v| v.value());
+        if version != Some(VERSION) {
+            return Err(error("unsupported kiqme storage schema version"));
+        }
+        let pair = read.open_table(PAIR).map_err(error)?;
+        match expected {
+            Some(id) if pair.get(0).map_err(error)?.is_some_and(|v| v.value() == id) => Ok(()),
+            None if pair.get(1).map_err(error)?.is_some() => Ok(()),
+            _ => Err(error("missing or mismatched .ingress companion")),
+        }
+    }
+
+    pub(crate) fn verify_pair(&self, id: u128) -> io::Result<()> {
+        let read = self.db.begin_read().map_err(error)?;
+        let pair = read.open_table(PAIR).map_err(error)?;
+        if pair.get(0).map_err(error)?.is_none_or(|v| v.value() != id) {
+            return Err(error("companion identity mismatch"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pair(&self, id: u128, worker: &Self) -> io::Result<()> {
+        let tx = self.begin()?;
+        let mut pair = tx.open_table(PAIR).map_err(error)?;
+        if let Some(saved) = pair.get(0).map_err(error)? {
+            if saved.value() != id {
+                return Err(error("companion identity mismatch"));
+            }
+            return Ok(());
+        }
+        if pair.remove(1).map_err(error)?.is_some() {
+            // Restoring a snapshot is repeatable until the new pair ID commits.
+            let read = self.db.begin_read().map_err(error)?;
+            let dest = worker.begin()?;
+            for (src, dst) in [(WORKERS, RECORDS), (SIGNALS, crate::disk_list::ELEMENTS)] {
+                let source = read.open_table(src).map_err(error)?;
+                let mut out = dest.open_table(dst).map_err(error)?;
+                for row in source.iter().map_err(error)? {
+                    let (k, v) = row.map_err(error)?;
+                    out.insert(k.value(), v.value()).map_err(error)?;
+                }
+                tx.delete_table(src).map_err(error)?;
+            }
+            worker.finish(dest)?;
+        }
+        pair.insert(0, id).map_err(error)?;
+        drop(pair);
+        self.finish(tx)
+    }
+
     pub(crate) fn begin(&self) -> io::Result<redb::WriteTransaction> {
         let mut write = self.db.begin_write().map_err(error)?;
         write

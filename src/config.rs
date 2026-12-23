@@ -44,6 +44,24 @@ macro_rules! settings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecoveryMode {
+    Off,
+    Enqueue,
+    Full,
+}
+impl std::str::FromStr for RecoveryMode {
+    type Err = ();
+    fn from_str(value: &str) -> Result<Self, ()> {
+        match value {
+            "off" => Ok(Self::Off),
+            "enqueue" => Ok(Self::Enqueue),
+            "full" => Ok(Self::Full),
+            _ => Err(()),
+        }
+    }
+}
 settings! {
     bind: String = "127.0.0.1:6380".into(), "HOST:PORT";
     requirepass: Option<String> = None, "PASSWORD";
@@ -51,7 +69,7 @@ settings! {
     max_frame: usize = Limits::default().frame_bytes, "BYTES";
     max_args: usize = Limits::default().arguments, "COUNT";
     data: Option<String> = None, "PATH";
-    enqueue_recovery: bool = false, "true|false";
+    recovery_mode: RecoveryMode = RecoveryMode::Off, "off|enqueue|full";
     #[cfg(unix)]
     snapshot_dir: Option<std::path::PathBuf> = None, "DIR";
     cache_bytes: usize = Store::DEFAULT_CACHE_BYTES, "BYTES";
@@ -158,8 +176,8 @@ impl Config {
     }
 
     fn validate(&self) -> io::Result<()> {
-        if self.enqueue_recovery && self.data.is_none() {
-            return Err(invalid("--enqueue-recovery requires --data"));
+        if self.recovery_mode != RecoveryMode::Off && self.data.is_none() {
+            return Err(invalid("--recovery-mode requires --data"));
         }
         if self.max_frame == 0
             || self.max_args == 0
@@ -255,13 +273,23 @@ mod tests {
 
     #[test]
     fn recovery_requires_persistence() {
-        assert!(!load(&[], &[]).unwrap().enqueue_recovery);
-        assert!(load(&["--enqueue-recovery", "true"], &[]).is_err());
-        assert!(
-            load(&["--data", "db"], &[("KIQME_ENQUEUE_RECOVERY", "true")])
-                .unwrap()
-                .enqueue_recovery
+        assert_eq!(load(&[], &[]).unwrap().recovery_mode, RecoveryMode::Off);
+        assert!(load(&["--enqueue-recovery", "true", "--data", "db"], &[]).is_err());
+        for mode in ["enqueue", "full"] {
+            assert!(load(&["--recovery-mode", mode], &[]).is_err());
+        }
+        let env = [("KIQME_RECOVERY_MODE", "full")];
+        assert_eq!(
+            load(&["--data", "db"], &env).unwrap().recovery_mode,
+            RecoveryMode::Full
         );
+        assert_eq!(
+            load(&["--data", "db", "--recovery-mode", "off"], &env)
+                .unwrap()
+                .recovery_mode,
+            RecoveryMode::Off
+        );
+        assert!(load(&["--data", "db", "--recovery-mode", "true"], &[]).is_err());
     }
 
     #[test]
@@ -312,7 +340,7 @@ mod tests {
             ("max_frame", "8192"),
             ("max_args", "42"),
             ("data", "db"),
-            ("enqueue_recovery", "true"),
+            ("recovery_mode", "enqueue"),
             ("cache_bytes", "2048"),
             ("max_connections", "7"),
             ("metrics_bind", "localhost:9999"),
@@ -356,7 +384,7 @@ mod tests {
             assert_eq!(c.max_frame, 8192);
             assert_eq!(c.max_args, 42);
             assert_eq!(c.data.as_deref(), Some("db"));
-            assert!(c.enqueue_recovery);
+            assert_eq!(c.recovery_mode, RecoveryMode::Enqueue);
             assert_eq!(c.cache_bytes, 2048);
             assert_eq!(c.max_connections, 7);
             assert_eq!(c.metrics_bind.as_deref(), Some("localhost:9999"));

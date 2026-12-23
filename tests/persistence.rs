@@ -199,7 +199,7 @@ fn persistence_child() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let store = if mode.starts_with("ingress") {
+        let store = if mode=="full" {RecoveryCoordinator::paired(Path::new(&path),true).unwrap()} else if mode.starts_with("ingress") {
             RecoveryCoordinator::loading(Path::new(&path)).unwrap()
         } else {
             Store::open(Path::new(&path)).unwrap().into()
@@ -207,7 +207,10 @@ fn persistence_child() {
         let (mut c, _task) = connect(&store);
         // Keep the primary open until SIGKILL so drop cannot flush cleanup.
         let mut recovering = None;
-        if mode == "ingress-replay" {
+        if mode=="full" {
+            send(&mut c,"INCRBY stat:failed 1\nZADD retry 1 job\nRPUSH queue:q work\nMULTI\nZADD dead 2 deadjob\nZREMRANGEBYSCORE dead -inf 1\nZREMRANGEBYRANK dead 0 -10\nEXEC").await;
+            expect(&mut c,b":1\r\n:1\r\n:1\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*3\r\n:1\r\n:0\r\n:0\r\n").await;
+        } else if mode == "ingress-replay" {
             let data = Path::new(&path).with_extension("primary");
             let primary = Store::open(&data).unwrap();
             let (mut setup, task) = connect(&primary);
@@ -939,4 +942,221 @@ async fn rejected_transactions_stay_inert_across_cutover_and_brpop() {
         expect(&mut c, b":0\r\n+OK\r\n+QUEUED\r\n*1\r\n:1\r\n").await;
         close(c, task).await;
     }
+}
+
+#[tokio::test]
+async fn full_recovery_keeps_signals_ordered_and_replays_job_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data");
+    let backup = dir.path().join("backup");
+    let route = RecoveryCoordinator::paired(&path, true).unwrap();
+    let store = route
+        .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    let (mut c, t) = connect(&route);
+    send(&mut c,"SADD queues q\nLPUSH queue:q existing\nMULTI\nLPUSH host:42:abcdef012345-signals TSTP\nEXPIRE host:42:abcdef012345-signals 60\nEXEC").await;
+    expect(
+        &mut c,
+        b":1\r\n:1\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:1\r\n:1\r\n",
+    )
+    .await;
+    close(c, t).await;
+    let _status = store.snapshot(&backup).unwrap();
+    drop(store);
+    drop(route);
+    for data in [&path, &backup] {
+        let route = RecoveryCoordinator::paired(data, true).unwrap();
+        let (mut c, t) = connect(&route);
+        send(&mut c,"LLEN queue:q\nLPUSH host:42:abcdef012345-signals TERM\nRPOP host:42:abcdef012345-signals\nINCRBY stat:processed 3\nRPUSH queue:q again\nZADD retry 2 retryjob\nLLEN queue:q").await;
+        expect(
+            &mut c,
+            b":1\r\n:2\r\n$4\r\nTSTP\r\n:3\r\n:1\r\n:1\r\n:1\r\n",
+        )
+        .await;
+        send(&mut c,"MULTI\nZADD dead 3 job\nZREMRANGEBYSCORE dead -inf 1\nZREMRANGEBYRANK dead 0 -100\nEXEC\nMULTI\nLPUSH queue:q invalid\nSET x y\nEXEC").await;
+        expect(&mut c,b"+OK\r\n+QUEUED\r\n+QUEUED\r\n+QUEUED\r\n*3\r\n:1\r\n:0\r\n:0\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n-LOADING kiqme is recovering\r\n").await;
+        close(c, t).await;
+        drop(route);
+        let route = RecoveryCoordinator::paired(data, true).unwrap();
+        let (mut c, t) = connect(&route);
+        send(&mut c,"RPOP host:42:abcdef012345-signals\nRPOP host:42:abcdef012345-signals\nGET stat:processed").await;
+        expect(&mut c, b"$4\r\nTERM\r\n$-1\r\n$1\r\n3\r\n").await;
+        route
+            .open_primary(data, Store::DEFAULT_CACHE_BYTES)
+            .unwrap()
+            .recover()
+            .unwrap();
+        send(
+            &mut c,
+            "LLEN queue:q\nZCARD retry\nZCARD dead\nGET stat:processed",
+        )
+        .await;
+        expect(&mut c, b":2\r\n:1\r\n:1\r\n$1\r\n3\r\n").await;
+        close(c, t).await;
+    }
+}
+
+#[test]
+fn paired_database_rejects_missing_and_mismatched_companions() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    for path in [&a, &b] {
+        let route = RecoveryCoordinator::paired(path, false).unwrap();
+        route
+            .open_primary(path, Store::DEFAULT_CACHE_BYTES)
+            .unwrap()
+            .recover()
+            .unwrap();
+    }
+    let other = b.with_extension("ingress");
+    std::fs::rename(a.with_extension("ingress"), dir.path().join("saved")).unwrap();
+    assert!(RecoveryCoordinator::paired(&a, true).is_err());
+    assert!(!a.with_extension("ingress").exists());
+    std::fs::rename(other, a.with_extension("ingress")).unwrap();
+    assert!(RecoveryCoordinator::paired(&a, true).is_err());
+}
+
+#[tokio::test]
+async fn full_recovery_does_not_promote_saved_schedule_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let route = RecoveryCoordinator::paired(&path, false).unwrap();
+    route
+        .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    let (mut c, t) = connect(&route);
+    send(&mut c, "ZADD schedule 1 due\nZADD schedule 2 due").await;
+    expect(&mut c, b":1\r\n:0\r\n").await;
+    close(c, t).await;
+    drop(route);
+    let route = RecoveryCoordinator::paired(&path, true).unwrap();
+    let (mut c, t) = connect(&route);
+    load_script(&mut c).await;
+    send(&mut c,"ZCARD schedule\nEVALSHA 000a4c2f82df69db1780053377a2c9b0741570e0 1 schedule 3\nBRPOP queue:empty 0.01").await;
+    expect(&mut c, b":1\r\n$-1\r\n*-1\r\n").await;
+    route
+        .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    send(&mut c, "ZCARD schedule").await;
+    expect(&mut c, b":1\r\n").await;
+    close(c, t).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn full_recovery_sigkill_then_disabled_admission_drains_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data");
+    kill_child(&path, "full");
+    for full in [false, true] {
+        let route = RecoveryCoordinator::paired(&path, full).unwrap();
+        route
+            .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+            .unwrap()
+            .recover()
+            .unwrap();
+        let (mut c, t) = connect(&route);
+        send(
+            &mut c,
+            "GET stat:failed\nZCARD retry\nLLEN queue:q\nZCARD dead",
+        )
+        .await;
+        expect(&mut c, b"$1\r\n1\r\n:1\r\n:1\r\n:1\r\n").await;
+        close(c, t).await;
+    }
+}
+
+#[tokio::test]
+async fn full_recovery_rejects_unsupported_transactions_across_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data");
+    let route = RecoveryCoordinator::paired(&path, true).unwrap();
+    let (mut c, t) = connect(&route);
+    send(
+        &mut c,
+        "MULTI\nLPUSH queue:q discarded\nDISCARD\nMULTI\nLPUSH queue:q rejected\nSET x y",
+    )
+    .await;
+    expect(
+        &mut c,
+        b"+OK\r\n+QUEUED\r\n+OK\r\n+OK\r\n+QUEUED\r\n+QUEUED\r\n",
+    )
+    .await;
+    route
+        .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    send(&mut c, "EXEC\nLLEN queue:q\nGET x").await;
+    expect(&mut c, b"-LOADING kiqme is recovering\r\n:0\r\n$-1\r\n").await;
+    close(c, t).await;
+}
+
+#[tokio::test]
+async fn paired_snapshot_captures_committed_views_under_concurrent_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data");
+    let backup = dir.path().join("snapshot");
+    let route = RecoveryCoordinator::paired(&path, true).unwrap();
+    let store = route
+        .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    let (mut c, t) = connect(&route);
+    send(&mut c, "SET seq 0\nSET stat:processed 0").await;
+    expect(&mut c, b"+OK\r\n+OK\r\n").await;
+    let target = backup.clone();
+    let snapshot = tokio::task::spawn_blocking(move || store.snapshot(target));
+    for n in 1..=20 {
+        send(&mut c, "INCR seq\nINCR stat:processed").await;
+        expect(&mut c, format!(":{n}\r\n:{n}\r\n").as_bytes()).await;
+    }
+    close(c, t).await;
+    let _status = snapshot.await.unwrap().unwrap();
+    let restore = RecoveryCoordinator::paired(&backup, false).unwrap();
+    restore
+        .open_primary(&backup, Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    let (mut c, t) = connect(&restore);
+    send(&mut c, "INCR seq\nINCR stat:processed").await;
+    let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(&mut c));
+    let mut counts = Vec::new();
+    for _ in 0..2 {
+        let line = timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        counts.push(line.strip_prefix(':').unwrap().parse::<usize>().unwrap());
+    }
+    // A snapshot can also land between the two requests if TCP splits the pipeline.
+    assert!((counts[1]..=counts[1] + 1).contains(&counts[0]));
+    close(c, t).await;
+}
+
+#[tokio::test]
+async fn worker_state_expires_and_registration_can_use_an_opaque_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let route = RecoveryCoordinator::paired(&dir.path().join("db"), true).unwrap();
+    let (mut c, t) = connect(&route);
+    send(&mut c,"MULTI\nSADD processes alpha\nHSET alpha busy 1\nEXEC\nHGET alpha busy\nLPUSH alpha-signals TERM\nPEXPIRE alpha-signals 1\nPEXPIRE alpha 1").await;
+    expect(
+        &mut c,
+        b"+OK\r\n+QUEUED\r\n+QUEUED\r\n*2\r\n:1\r\n:1\r\n$1\r\n1\r\n:1\r\n:1\r\n:1\r\n",
+    )
+    .await;
+    sleep(Duration::from_millis(20)).await;
+    send(&mut c, "RPOP alpha-signals\nHGET alpha busy").await;
+    expect(&mut c, b"$-1\r\n$-1\r\n").await;
+    close(c, t).await;
 }

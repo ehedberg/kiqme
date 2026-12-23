@@ -182,3 +182,54 @@ fn invalid_environment_password_fails_before_starting_server() {
     );
     assert!(output.stdout.is_empty());
 }
+
+#[tokio::test]
+async fn full_recovery_requires_authentication_for_workers_and_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data");
+    let route = kiqme::store::RecoveryCoordinator::paired(&path, true).unwrap();
+    let (mut client, stream) = tokio::io::duplex(65536);
+    let task = tokio::spawn(kiqme::server::serve_until_shutdown(
+        stream,
+        Limits::default(),
+        1,
+        route.clone(),
+        Arc::new(Authentication::new("default", "secret")),
+        Default::default(),
+    ));
+    for args in [
+        vec![b"INFO".as_slice()],
+        vec![b"MULTI"],
+        vec![b"LPUSH", b"queue:q", b"no"],
+        vec![b"SADD", b"processes", b"no"],
+    ] {
+        assert!(request(&mut client, &args).await.starts_with(b"-NOAUTH"));
+    }
+    assert!(
+        request(
+            &mut client,
+            &[b"HELLO", b"3", b"AUTH", b"default", b"secret"]
+        )
+        .await
+        .starts_with(b"%")
+    );
+    let info = request(&mut client, &[b"INFO", b"persistence"]).await;
+    assert!(String::from_utf8_lossy(&info).contains("loading:1\r\n"));
+    assert_eq!(
+        request(&mut client, &[b"BRPOP", b"queue:q", b"0.01"]).await,
+        b"_\r\n"
+    );
+    route
+        .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+        .unwrap()
+        .recover()
+        .unwrap();
+    let info = request(&mut client, &[b"INFO", b"persistence"]).await;
+    assert!(String::from_utf8_lossy(&info).contains("loading:0\r\n"));
+    assert_eq!(
+        request(&mut client, &[b"SCARD", b"processes"]).await,
+        b":0\r\n"
+    );
+    drop(client);
+    task.await.unwrap().unwrap();
+}

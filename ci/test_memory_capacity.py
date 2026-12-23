@@ -58,6 +58,14 @@ class RecoveryProbe(unittest.TestCase):
         self.assertEqual(server.phase["loading_replies"], 1)
         self.assertTrue(server.phase["probe_verified"])
 
+    @patch("benchmark_startup.payload", return_value=b"marker")
+    @patch("benchmark_startup.time.monotonic", side_effect=[1, 2, 3, 4])
+    def test_full_mode_waits_for_publication_before_reading_lengths(self, _clock, _payload):
+        server = self.server([b"loading:1\r\n", b"loading:0\r\n", 99, 1, b"marker", 0])
+        probe_recovery(server, 99, 128, full=True)
+        self.assertEqual(server.phase["loading_replies"], 1)
+        self.assertEqual(server.client.request.call_args_list[2].args, ("LLEN", "queue:capacity"))
+
     def test_other_errors_and_incorrect_probe_fail(self):
         with self.assertRaisesRegex(RuntimeError, "WRONGTYPE"):
             probe_recovery(self.server([RuntimeError("WRONGTYPE")]), 99, 128)

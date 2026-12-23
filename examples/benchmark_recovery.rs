@@ -32,7 +32,7 @@ fn seed(path: &std::path::Path, jobs: usize) {
     let tx = journal.begin_write().unwrap();
     {
         let table: redb::TableDefinition<u64, &[u8]> =
-            redb::TableDefinition::new("kiqme_ingress_v1");
+            redb::TableDefinition::new("kiqme_ingress_v2");
         let mut log = tx.open_table(table).unwrap();
         for i in 0..jobs {
             let seq = 2 * i as u64;
@@ -50,6 +50,33 @@ impl Client {
         let mut line = String::new();
         self.0.read_line(&mut line).unwrap();
         line.trim().strip_prefix(':').unwrap().parse().unwrap()
+    }
+    fn heartbeat(&mut self) {
+        const KEY: &str = "bench:1:0123456789ab";
+        let mut wire = Vec::new();
+        for args in [
+            vec!["MULTI"],
+            vec!["SADD", "processes", KEY],
+            vec!["EXISTS", KEY],
+            vec!["HSET", KEY, "busy", "0"],
+            vec!["EXPIRE", KEY, "60"],
+            vec!["RPOP", "bench:1:0123456789ab-signals"],
+            vec!["EXEC"],
+        ] {
+            use kiqme::resp::{Protocol, Reply};
+            Reply::Array(args.iter().map(|v| Reply::Bulk(v.as_bytes())).collect())
+                .encode(Protocol::V2, &mut wire)
+                .unwrap();
+        }
+        self.0.get_mut().write_all(&wire).unwrap();
+        for expected in [
+            "+OK", "+QUEUED", "+QUEUED", "+QUEUED", "+QUEUED", "+QUEUED", "*5", ":1", ":0", ":1",
+            ":1", "$-1",
+        ] {
+            let mut line = String::new();
+            self.0.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), expected);
+        }
     }
     fn len(&mut self) -> usize {
         self.0.get_mut().write_all(LEN.as_bytes()).unwrap();
@@ -118,7 +145,7 @@ async fn main() {
     let args: Vec<_> = std::env::args().collect();
     assert!(
         matches!(args.len(), 5 | 6),
-        "usage: benchmark_recovery <normal|journal|replay> <jobs/sec> <seconds> <seed jobs> [clients]"
+        "usage: benchmark_recovery <normal|journal|replay|enqueue|full> <jobs/sec> <seconds> <seed jobs> [clients]"
     );
     let clients: usize = args.get(5).map_or(16, |n| n.parse().unwrap());
     assert!(clients > 0);
@@ -142,6 +169,15 @@ async fn main() {
                 None,
             )
         }
+        "enqueue" | "full" => {
+            let path = dir.path().join("primary.ingress");
+            seed(&path, seed_jobs);
+            let route = RecoveryCoordinator::paired(&data, mode == "full").unwrap();
+            let primary = route
+                .open_primary(data, Store::DEFAULT_CACHE_BYTES)
+                .unwrap();
+            (route, primary.diagnostics(), Some(primary))
+        }
         "replay" | "journal" => {
             let path = dir.path().join("journal");
             seed(&path, seed_jobs);
@@ -151,10 +187,15 @@ async fn main() {
                 .unwrap();
             (route, primary.diagnostics(), Some(primary))
         }
-        _ => panic!("normal | journal | replay"),
+        _ => panic!("normal | journal | replay | enqueue | full"),
     };
     assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 0);
     let connections = connect(&store, clients).await;
+    let mut heartbeat = if matches!(mode, "enqueue" | "full") {
+        connect(&store, 1).await.pop()
+    } else {
+        None
+    };
     let start = Instant::now() + Duration::from_millis(100);
     let end = start + Duration::from_secs(seconds as u64);
     let workers: Vec<_> = connections
@@ -182,12 +223,24 @@ async fn main() {
         })
         .collect();
     thread::sleep(start.saturating_duration_since(Instant::now()));
-    let recovery = (mode == "replay").then(|| {
+    let recovery = matches!(mode, "replay" | "enqueue" | "full").then(|| {
         let source = store.clone();
         let target = owner.take().unwrap();
         thread::spawn(move || {
             target.recover().unwrap();
             source.published_at().unwrap() - start
+        })
+    });
+    // Keep the sampling window independent of how long publication takes.
+    let first_beat = heartbeat.take().map(|mut client| {
+        let source = store.clone();
+        let gated = mode == "enqueue";
+        thread::spawn(move || {
+            while gated && source.published_at().is_none() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            client.heartbeat();
+            start.elapsed()
         })
     });
     thread::sleep(end.saturating_duration_since(Instant::now()));
@@ -200,9 +253,14 @@ async fn main() {
         .flat_map(|w| w.join().unwrap())
         .collect();
     let acked = rows.iter().filter(|r| r.ack <= end).count();
+    let ready = recovery.map(|r| r.join().unwrap()).unwrap_or_default();
+    if let Some(task) = first_beat {
+        let beat = task.join().unwrap();
+        let first = rows.iter().map(|r| r.ack).min().unwrap() - start;
+        eprintln!("{mode} first enqueue {first:?}, first heartbeat {beat:?}");
+    }
     let mut wire: Vec<_> = rows.iter().map(|r| r.ack - r.sent).collect();
     let mut scheduled: Vec<_> = rows.iter().map(|r| r.ack - r.due).collect();
-    let ready = recovery.map(|r| r.join().unwrap()).unwrap_or_default();
     let (mut during, mut crossing) = cutover_samples(&rows, start + ready);
     let (during95, during99) = tails(&mut during);
     let (cross95, cross99) = tails(&mut crossing);

@@ -1,12 +1,36 @@
 # Running kiqme
 
-## Enqueue recovery
+## Recovery modes
 
-Use `--data live.redb --enqueue-recovery true` (TOML `enqueue_recovery = true`,
-environment `KIQME_ENQUEUE_RECOVERY=true`). Default is off. Use only with
-dedicated Sidekiq keys and clients that tolerate [temporary reply semantics](commands.md#optional-enqueue-only-recovery).
-PING succeeds before execution is ready. Check the listening log event for
-full readiness. The server binds the metrics socket before accepting jobs.
+Start with a fresh database. Storage schema 3 requires a permanent companion
+file in every persistent mode. Older databases, journals and snapshots cannot
+be upgraded in place. Preserve the old files separately.
+
+```sh
+kiqme --data live.redb --recovery-mode full
+```
+
+Set `recovery_mode = "full"` in TOML or `KIQME_RECOVERY_MODE=full` in the
+environment for the same behavior. Remove the old boolean setting.
+
+| Mode | While the primary opens and pending jobs replay |
+| --- | --- |
+| `off` (default) | Wait to accept connections until all data is ready. |
+| `enqueue` | Accept setup and Sidekiq producer writes. Workers should wait. |
+| `full` | Also accept worker startup, heartbeats, controls, job outcomes and Busy page reads. |
+
+Both early modes require `--data` and dedicated Sidekiq keys. Review the
+[reply semantics](commands.md#full-recovery) before using custom middleware.
+In full mode, workers may start once kiqme accepts connections. Jobs remain
+unavailable for delivery until replay completes. The Busy page shows live
+heartbeats and saved queue and sorted set totals without a freshness label.
+The rest of the Web UI may still return errors. A reconnect can fail while
+the socket is offline, and application startup hooks using other commands
+can still see LOADING.
+
+Check the listening log event for full readiness. In full mode,
+`INFO persistence` reports `loading:1` during replay and `loading:0` afterward.
+PING and LLEN can both succeed early. The server binds the metrics socket before accepting jobs.
 The HTTP handler and snapshot processing start after replay. INFO and
 Prometheus include connections and network activity from early admission.
 On fatal startup failure the server cancels pending socket I/O. A process
@@ -18,10 +42,9 @@ Keep `live.redb.ingress` on durable storage beside the primary, with space for
 all incoming jobs. On Unix, kiqme creates the journal with mode `0600`
 (subject to umask) and removes group and other access on reopen. It syncs
 the journal directory before accepting jobs and the primary directory
-before retiring journal entries. Each accepted command commits to the
-journal before its reply. Startup drains an existing journal even if early
-admission is disabled. With admission disabled, startup leaves a missing
-journal absent.
+before retiring journal entries. Job writes commit to the journal before the server
+replies. Worker data and metrics commit directly in the same companion
+database. Startup drains pending writes in every mode.
 
 Reserve the `.ingress` path for kiqme. Startup rejects foreign files and
 symbolic links. On Unix it also rejects hard-linked journals. After an
@@ -38,18 +61,20 @@ tail recorded before admission, startup stops before replay. Both checks
 must pass before kiqme clears the saved tail, even across repeated restores.
 Preserve both files, including any newly acknowledged jobs, and reconcile
 the mismatched copies before restarting. The cursor check cannot identify every mismatched backup.
+For a dirty primary, redb may require repair before kiqme can verify the
+pair ID. Early admission can precede that verification. Never combine files
+from different backups, even if the filenames match.
 
 A primary open error or incompatible key type stops startup. Preserve both
 files and resolve the underlying problem before retrying. Pipelines and concurrent
-clients can share a durable journal commit. Replay commits up to 128 commands
+clients can share a durable journal commit. Replay commits up to 128 journal records
 per primary transaction with their sequence cursor. Only cleanup of rows
 already committed to the primary can be deferred. After a crash those rows
 may reappear and the primary cursor prevents replaying them twice. Sustained
 traffic can still delay full readiness. See the [cutover measurements](recovery-close.md).
-After the final durable flush, the recovery thread publishes the primary
-and lets queued producers retry before closing the journal. A
-`journal_close_failed` warning means the next startup may need to repair
-the journal. A client retry after losing a reply can still enqueue twice.
+After the final durable flush the recovery thread publishes the primary.
+The companion stays open. A client retry after losing a reply can still
+enqueue twice. A lost reply to a signal pop can still lose that signal.
 
 ## Container image
 
@@ -187,6 +212,7 @@ everything else. Environment names always use the uppercase TOML key prefixed wi
 
 | Flag | Environment | TOML |
 | --- | --- | --- |
+| `--recovery-mode` | `KIQME_RECOVERY_MODE` | `recovery_mode` |
 | `--requirepass` | `KIQME_REQUIREPASS` | `requirepass` |
 | `--log-filter` | `KIQME_LOG_FILTER` | `log_filter` |
 

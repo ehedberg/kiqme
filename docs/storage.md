@@ -6,7 +6,21 @@ already exist. One kiqme process owns the database's exclusive writer lock;
 opening the same file for a second writer fails. Invalid files, unsupported
 schema versions and malformed records fail startup rather than resetting data.
 
-## Direct-list prototype (schema 2)
+## Storage schema 3
+
+The persistent server owns a primary and a permanent `.ingress` companion.
+Keep the pair together. The primary records the companion ID. The companion
+owns worker records, signals, metrics, saved cardinalities and the v2
+ingress journal. Its journal entries contain a logical database byte and
+one or more RESP commands. A transaction occupies one sequence number.
+The primary commits its replay cursor with the corresponding mutations.
+
+Schema 1 and 2 files require a fresh start. A completed snapshot embeds
+the companion tables. On restore to a fresh path, kiqme copies those
+tables into the new companion before committing the new identity.
+See [recovery modes](operations.md#recovery-modes).
+
+## Direct lists
 
 This branch replaces resident persistent list payloads with direct redb access.
 Memory mode keeps the deque implementation. Other persistent types retain their
@@ -222,7 +236,9 @@ disk record changes. Large strings remain single records. Expiry sweeping
 examines cached key metadata. Startup loads non-list contents and list metadata;
 the redb integrity check still examines stored pages.
 [On-demand backups](operations.md#on-demand-backups) stream both records and
-list elements from one redb read transaction into a temporary schema-2 file.
+list elements from both databases into a temporary schema-3 file.
+The server opens both read transactions under the execution gates and
+releases the gates before copying.
 The destination commits in roughly 8 MiB batches (large records can exceed
 this) with a separate 16 MiB cache. The reader pins old pages until copying
 finishes. Only the closed, synced database is published without replacement.

@@ -183,7 +183,10 @@ impl Admission {
             None => None,
         };
         let mut next_id = 0;
-        let early_addr = config.enqueue_recovery.then_some(addr.as_str());
+        let early_addr = (config.recovery_mode != config::RecoveryMode::Off).then_some((
+            addr.as_str(),
+            config.recovery_mode == config::RecoveryMode::Full,
+        ));
         let (store, early) = self
             .open_store(data, cache_bytes, early_addr, &mut next_id, slow_ms)
             .await?;
@@ -295,38 +298,25 @@ impl Admission {
         &mut self,
         data: Option<String>,
         cache_bytes: usize,
-        early_addr: Option<&str>,
+        early_addr: Option<(&str, bool)>,
         next_id: &mut i64,
         slow_ms: u64,
     ) -> io::Result<(Store, Option<TcpListener>)> {
         let Some(path) = data else {
             return Ok((Store::default(), None));
         };
-        let journal = format!("{path}.ingress");
-        // Drain a genuine journal left by a crash even with admission disabled.
-        let create = early_addr.is_some();
+        let full = early_addr.is_some_and(|(_, full)| full);
+        let source = path.clone();
         let coordinator = tokio::task::spawn_blocking(move || {
-            let journal = std::path::Path::new(&journal);
-            if create {
-                RecoveryCoordinator::loading(journal).map(Some)
-            } else {
-                RecoveryCoordinator::existing(journal)
-            }
+            RecoveryCoordinator::paired(std::path::Path::new(&source), full)
         })
         .await
         .map_err(io::Error::other)??;
-        let Some(coordinator) = coordinator else {
-            let store =
-                tokio::task::spawn_blocking(move || Store::open_with_cache(path, cache_bytes))
-                    .await
-                    .map_err(io::Error::other)??;
-            return Ok((store, None));
-        };
         coordinator.set_slow_operation_ms(slow_ms);
         self.route = Some(coordinator.clone());
-        let listener = if let Some(addr) = early_addr {
+        let listener = if let Some((addr, full)) = early_addr {
             let listener = TcpListener::bind(addr).await?;
-            tracing::info!(event="enqueue_recovery", address=%listener.local_addr()?, "accepting enqueues during recovery");
+            tracing::info!(event="recovery_admission", full, address=%listener.local_addr()?, "accepting connections during recovery");
             Some(listener)
         } else {
             None
@@ -579,7 +569,7 @@ async fn discovery_leaves_foreign_files_and_links_untouched_even_when_disabled()
                 .open_store(
                     Some(data.display().to_string()),
                     Store::DEFAULT_CACHE_BYTES,
-                    addr,
+                    addr.map(|a| (a, false)),
                     &mut 0,
                     100,
                 )
@@ -598,7 +588,7 @@ async fn discovery_leaves_foreign_files_and_links_untouched_even_when_disabled()
 
 #[cfg(test)]
 #[tokio::test]
-async fn disabled_admission_opens_primary_without_creating_a_journal() {
+async fn disabled_admission_keeps_companion_without_early_listener() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data");
     let mut admission = test_admission(None);
@@ -614,5 +604,5 @@ async fn disabled_admission_opens_primary_without_creating_a_journal() {
         .unwrap();
     assert!(listener.is_none());
     assert!(path.exists());
-    assert!(!path.with_extension("ingress").exists());
+    assert!(path.with_extension("ingress").exists());
 }

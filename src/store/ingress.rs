@@ -1,15 +1,16 @@
 use super::*;
-use crate::resp::{Decoder, Limits};
+#[cfg(test)]
+use crate::resp::Limits;
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 const BATCH_COMMANDS: usize = 128;
 const BATCH_BYTES: usize = 512 * 1024;
 const CLEANUP_FLUSH_BATCHES: usize = 8;
-const LOG: TableDefinition<u64, &[u8]> = TableDefinition::new("kiqme_ingress_v1");
+const LOG: TableDefinition<u64, &[u8]> = TableDefinition::new("kiqme_ingress_v2");
 const ID: TableDefinition<u8, u128> = TableDefinition::new("kiqme_ingress_id");
 const CURSOR: TableDefinition<u128, u64> = TableDefinition::new("kiqme_ingress_cursor");
 pub(crate) struct Ingress {
-    journal: RwLock<Option<redb::Database>>,
+    journal: RwLock<Option<Arc<redb::Database>>>,
     id: u128,
     startup_tail: u64,
     retired_at_open: u64,
@@ -18,6 +19,11 @@ pub(crate) struct Ingress {
         Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
+impl Ingress {
+    pub(super) fn active(&self) -> bool {
+        self.journal.read().unwrap().is_some()
+    }
+}
 pub(crate) fn count(args: &[&[u8]]) -> Option<i64> {
     let [cmd, key, values @ ..] = args else {
         return None;
@@ -70,6 +76,7 @@ fn journal_tail(log: &redb::Table<'_, u64, &[u8]>) -> io::Result<u64> {
 
 const JOURNAL_ID: u8 = 0;
 const UNVERIFIED_TAIL: u8 = 1;
+const PAIRED: u8 = 2;
 
 fn builder() -> redb::Builder {
     let mut builder = redb::Database::builder();
@@ -222,7 +229,7 @@ impl Store {
         sync_parent(path)?;
         Ok(Self(Arc::new(Shared {
             ingress: Some(Ingress {
-                journal: RwLock::new(Some(journal)),
+                journal: RwLock::new(Some(Arc::new(journal))),
                 id,
                 startup_tail,
                 retired_at_open,
@@ -347,7 +354,9 @@ impl Store {
                     started.send(()).unwrap();
                     resume.recv_timeout(Duration::from_secs(10)).unwrap();
                 }
-                if let Err(error) = journal.close() {
+                if let Ok(journal) = Arc::try_unwrap(journal)
+                    && let Err(error) = journal.close()
+                {
                     tracing::warn!(event="journal_close_failed", %error, "could not close retired journal cleanly");
                 }
                 return Ok(());
@@ -392,29 +401,7 @@ impl Store {
                 return Ok(());
             }
             for record in &batch[(cursor - base) as usize..] {
-                c.begin_command();
-                let (&db, frame) = record.split_first().ok_or_else(invalid)?;
-                let req = Decoder::default()
-                    .decode(
-                        frame,
-                        Limits {
-                            frame_bytes: frame.len(),
-                            arguments: frame.len(),
-                        },
-                    )
-                    .map_err(|_| invalid())?
-                    .ok_or_else(invalid)?;
-                if db >= 16 || req.consumed != frame.len() || count(&req.args).is_none() {
-                    return Err(invalid());
-                }
-                if !matches!(
-                    c.execute(db.into(), &req.args[0].to_ascii_uppercase(), &req.args[1..]),
-                    Integer(_)
-                ) {
-                    return Err(io::Error::other(
-                        "ingress replay failed; check Sidekiq key types",
-                    ));
-                }
+                companion::replay_record(c, record)?;
             }
             c.with_disk(|tx| {
                 tx.open_table(CURSOR)
@@ -451,6 +438,7 @@ impl Commands<'_> {
             }
         }
 
+        self.disk_dirty.set(true);
         Ok(true)
     }
 
@@ -466,9 +454,121 @@ impl Commands<'_> {
     }
 }
 
+impl Store {
+    // Initialize the companion before exposing a socket. Only the first
+    // creation or snapshot restore needs to open the primary here.
+    pub(super) fn paired(path: &Path, full: bool) -> io::Result<Self> {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".ingress");
+        let name = Path::new(&name);
+        if !name.try_exists()? && path.try_exists()? {
+            // Only a completed snapshot can bootstrap a missing companion.
+            crate::persistence::Persistence::preflight(path, None)?;
+        }
+        let mut staging = Self::loading(name)?;
+        let shared = Arc::get_mut(&mut staging.0).unwrap();
+        let ingress = shared.ingress.as_ref().unwrap();
+        let journal = ingress.journal.read().unwrap().as_ref().unwrap().clone();
+        let paired = journal
+            .begin_read()
+            .map_err(io::Error::other)?
+            .open_table(ID)
+            .map_err(io::Error::other)?
+            .get(PAIRED)
+            .map_err(io::Error::other)?
+            .is_some();
+        if !paired {
+            let (primary, _) =
+                crate::persistence::Persistence::open(path, Self::DEFAULT_CACHE_BYTES)?;
+            let (worker, _) = crate::persistence::Persistence::load(journal.clone())?;
+            primary.pair(ingress.id, &worker)?;
+            sync_parent(path)?;
+            let tx = worker.begin()?;
+            tx.open_table(ID)
+                .map_err(io::Error::other)?
+                .insert(PAIRED, 1)
+                .map_err(io::Error::other)?;
+            worker.finish(tx)?;
+        } else {
+            crate::persistence::Persistence::preflight(path, Some(ingress.id))?;
+        }
+        let (disk, maps) = crate::persistence::Persistence::load(journal)?;
+        Self::from_disk(
+            disk,
+            maps,
+            Shared {
+                ingress: shared.ingress.take(),
+                full,
+                ..Default::default()
+            },
+        )
+    }
+    pub(super) fn attach(&self, worker: Store) -> io::Result<()> {
+        if worker.is_persistent() {
+            let id = worker.0.ingress.as_ref().unwrap().id;
+            self.0.persistence.as_ref().unwrap().verify_pair(id)?;
+            self.0.companion.set(worker).map_err(|_| invalid())?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_and_snapshot_restore_resume_before_pair_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        let backup = dir.path().join("snapshot");
+        // Simulate interruption immediately after journal publication.
+        drop(create_journal(&path.with_extension("ingress")).unwrap());
+        {
+            let route = RecoveryCoordinator::paired(&path, true).unwrap();
+            let store = route
+                .open_primary(&path, Store::DEFAULT_CACHE_BYTES)
+                .unwrap()
+                .recover()
+                .unwrap();
+            store
+                .0
+                .companion
+                .get()
+                .unwrap()
+                .with_commands(true, |c| {
+                    assert!(matches!(
+                        c.execute(0, b"INCR", &[b"stat:processed"]),
+                        Integer(1)
+                    ));
+                    Ok(())
+                })
+                .unwrap();
+            let _status = store.snapshot(&backup).unwrap();
+        }
+        // Restore made both commits, but the final companion marker was lost.
+        drop(RecoveryCoordinator::paired(&backup, true).unwrap());
+        {
+            let db = reopen_journal(&backup.with_extension("ingress")).unwrap();
+            let tx = db.begin_write().unwrap();
+            tx.open_table(ID).unwrap().remove(PAIRED).unwrap();
+            tx.commit().unwrap();
+        }
+        let route = RecoveryCoordinator::paired(&backup, true).unwrap();
+        route
+            .staging()
+            .unwrap()
+            .with_commands(true, |c| {
+                assert!(matches!(c.execute(0,b"GET", &[b"stat:processed"]), Owned(v) if v==b"1"));
+                Ok(())
+            })
+            .unwrap();
+        route
+            .open_primary(&backup, Store::DEFAULT_CACHE_BYTES)
+            .unwrap()
+            .recover()
+            .unwrap();
+    }
 
     const FRAME: &[u8] = b"\0*3\r\n$5\r\nLPUSH\r\n$7\r\nqueue:q\r\n$1\r\nx\r\n";
 
