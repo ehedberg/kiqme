@@ -1,7 +1,7 @@
 mod ingress;
 mod recovery;
 use ingress::Ingress;
-pub use recovery::{RecoveryCoordinator, RecoveryOwner};
+pub use recovery::{RecoveryCoordinator, RecoveryOwner, StoreDiagnostics};
 mod families;
 mod keyspace;
 use crate::resp::Reply::{self, *};

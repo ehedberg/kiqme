@@ -133,10 +133,14 @@ async fn main() {
     );
     let dir = tempfile::tempdir_in("target").unwrap();
     let data = dir.path().join("primary");
-    let (store, primary, mut owner) = match mode {
+    let (store, probe, mut owner) = match mode {
         "normal" => {
             let primary = Store::open(data).unwrap();
-            (RecoveryCoordinator::from(primary.clone()), primary, None)
+            (
+                RecoveryCoordinator::from(primary.clone()),
+                primary.diagnostics(),
+                None,
+            )
         }
         "replay" | "journal" => {
             let path = dir.path().join("journal");
@@ -145,12 +149,11 @@ async fn main() {
             let primary = route
                 .open_primary(data, Store::DEFAULT_CACHE_BYTES)
                 .unwrap();
-            (route, primary.primary().clone(), Some(primary))
+            (route, primary.diagnostics(), Some(primary))
         }
         _ => panic!("normal | journal | replay"),
     };
-    let mut probe = connect(&primary.clone().into(), 1).await.pop().unwrap();
-    assert_eq!(probe.len(), 0);
+    assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 0);
     let connections = connect(&store, clients).await;
     let start = Instant::now() + Duration::from_millis(100);
     let end = start + Duration::from_secs(seconds as u64);
@@ -190,7 +193,7 @@ async fn main() {
     thread::sleep(end.saturating_duration_since(Instant::now()));
     // The private probe counts committed LPUSHes without giving producers
     // access to the primary before the journal is empty.
-    let applied = probe.len();
+    let applied = probe.list_len(0, b"queue:q").unwrap();
     let elapsed = start.elapsed().as_secs_f64();
     let rows: Vec<_> = workers
         .into_iter()
@@ -208,7 +211,7 @@ async fn main() {
         owner.unwrap().recover().unwrap();
     }
     assert_eq!(
-        probe.len(),
+        connect(&store, 1).await.pop().unwrap().len(),
         rows.len() + if mode == "normal" { 0 } else { seed_jobs }
     );
     println!(

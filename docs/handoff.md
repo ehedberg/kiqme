@@ -14,6 +14,8 @@ the gate and hold it through publication to avoid continuous refill.
 and publishes the primary once. The first call to `open_primary` claims
 exclusive startup ownership before opening a file. It returns a non-clonable
 `RecoveryOwner`. Its consuming `recover()` publishes and returns the primary.
+Before publication, `RecoveryOwner::diagnostics()` only exposes metrics
+and committed list lengths. Drop diagnostics before reopening the file.
 After failure, reopen from disk with a fresh coordinator. Early sockets and
 the primary share one INFO and Prometheus registry.
 At cutover the recovery thread detaches the journal from the staging store

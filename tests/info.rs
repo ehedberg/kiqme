@@ -190,7 +190,10 @@ async fn info_in_exec_sees_prior_writes_and_expired_keys_are_excluded() {
 }
 
 fn metric(store: &Store, name: &str) -> f64 {
-    let text = store.prometheus_metrics();
+    metric_value(&store.prometheus_metrics(), name)
+}
+
+fn metric_value(text: &str, name: &str) -> f64 {
     text.lines()
         .find_map(|line| line.strip_prefix(&format!("{name} ")))
         .unwrap_or_else(|| panic!("missing metric {name}"))
@@ -482,15 +485,15 @@ async fn early_socket_and_pending_pop_follow_shared_telemetry_after_cutover() {
     let owner = route
         .open_primary(dir.path().join("primary"), Store::DEFAULT_CACHE_BYTES)
         .unwrap();
-    let primary = owner.primary().clone();
-    assert_eq!(metric(&primary, "kiqme_connected_clients"), 1.);
+    let snapshot = owner.diagnostics().prometheus_metrics();
+    assert_eq!(metric_value(&snapshot, "kiqme_connected_clients"), 1.);
     assert_eq!(
-        metric(&primary, "kiqme_requests_total{command=\"SADD\"}"),
+        metric_value(&snapshot, "kiqme_requests_total{command=\"SADD\"}"),
         1.
     );
-    let bytes = metric(&primary, "kiqme_network_input_bytes_total");
+    let bytes = metric_value(&snapshot, "kiqme_network_input_bytes_total");
     assert!(bytes > 0.);
-    owner.recover().unwrap();
+    let primary = owner.recover().unwrap();
     // An indefinitely blocked client must not keep the journal file locked.
     drop(RecoveryCoordinator::loading(&journal).unwrap());
     let mut producer = connect(&primary);

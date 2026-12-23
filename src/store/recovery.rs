@@ -6,6 +6,14 @@ use super::*;
 pub struct RecoveryCoordinator(Arc<State>);
 
 /// A single-use right to replay and publish this primary.
+/// Only successful recovery returns a writable store.
+///
+/// ```compile_fail
+/// use kiqme::store::{RecoveryOwner, Store};
+/// fn unpublished(owner: &RecoveryOwner) -> Store {
+///     owner.primary().clone()
+/// }
+/// ```
 pub struct RecoveryOwner {
     route: RecoveryCoordinator,
     primary: Store,
@@ -88,9 +96,62 @@ impl RecoveryCoordinator {
     }
 }
 
+/// Read-only observations. Holding this handle keeps the database open.
+///
+/// ```compile_fail
+/// use kiqme::store::{RecoveryCoordinator, RecoveryOwner};
+/// fn bypass(owner: &RecoveryOwner) -> RecoveryCoordinator {
+///     owner.diagnostics().into()
+/// }
+/// ```
+pub struct StoreDiagnostics {
+    store: Store,
+}
+
+impl StoreDiagnostics {
+    pub fn prometheus_metrics(&self) -> String {
+        self.store.prometheus_metrics()
+    }
+
+    /// Read committed list metadata without executing commands or expiring keys.
+    /// Blocks until any active write group has committed or rolled back.
+    pub fn list_len(&self, db: usize, key: &[u8]) -> io::Result<u64> {
+        let shared = &self.store.0;
+        let database = shared
+            .databases
+            .get(db)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "DB index out of range"))?;
+        let _gate = shared.execution.read().unwrap();
+        let keys = database.keys.lock().unwrap();
+        let Some(entry) = keys.get(key).filter(|entry| entry.live(SystemTime::now())) else {
+            return Ok(0);
+        };
+        match &entry.value {
+            Value::DiskList(list) => Ok(list.len),
+            Value::List(list) => Ok(list.len() as u64),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a list",
+            )),
+        }
+    }
+}
+
+impl Store {
+    pub fn diagnostics(&self) -> StoreDiagnostics {
+        StoreDiagnostics {
+            store: self.clone(),
+        }
+    }
+}
+
 impl RecoveryOwner {
-    /// Access for startup diagnostics before publication.
-    pub fn primary(&self) -> &Store {
+    pub fn diagnostics(&self) -> StoreDiagnostics {
+        self.primary.diagnostics()
+    }
+
+    #[cfg(test)]
+    pub(super) fn primary(&self) -> &Store {
         &self.primary
     }
 

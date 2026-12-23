@@ -208,18 +208,20 @@ fn persistence_child() {
         // Keep the primary open until SIGKILL so drop cannot flush cleanup.
         let mut recovering = None;
         if mode == "ingress-replay" {
-            let owner = store.open_primary(Path::new(&path).with_extension("primary"),Store::DEFAULT_CACHE_BYTES).unwrap();
-            let primary = owner.primary().clone();
+            let data = Path::new(&path).with_extension("primary");
+            let primary = Store::open(&data).unwrap();
             let (mut setup, task) = connect(&primary);
             send(&mut setup, "SET queue:blocked string").await;
             expect(&mut setup,b"+OK\r\n").await;
             close(setup,task).await;
+            drop(primary);
+            let owner = store.open_primary(&data, Store::DEFAULT_CACHE_BYTES).unwrap();
             let jobs = (0..260).map(|i| format!("LPUSH queue:q {i}\n")).collect::<String>();
             send(&mut c, &(jobs+"LPUSH queue:blocked last")).await;
             expect(&mut c, &b":1\r\n".repeat(261)).await;
             // Two complete batches retire. The last one fails on a wrong type.
+            recovering = Some(owner.diagnostics());
             assert!(owner.recover().is_err());
-            recovering = Some(primary);
         } else if mode == "ingress" {
             send(&mut c,"SADD queues q\nLPUSH queue:q a b\nZADD schedule 42 job").await;
             expect(&mut c,b":1\r\n:2\r\n:1\r\n").await;
@@ -886,21 +888,25 @@ async fn sigkill_after_batch_cleanup_restores_exact_order_and_retries_failed_suf
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("data.ingress");
     kill_child(&journal, "ingress-replay");
-    let loading = RecoveryCoordinator::loading(&journal).unwrap();
-    let primary = loading
-        .open_primary(
-            journal.with_extension("primary"),
-            Store::DEFAULT_CACHE_BYTES,
-        )
-        .unwrap();
-    let (mut c, task) = connect(primary.primary());
+    let data = journal.with_extension("primary");
+    let repair = Store::open(&data).unwrap();
+    let (mut c, task) = connect(&repair);
     send(&mut c, "LLEN queue:q\nDEL queue:blocked").await;
     expect(&mut c, b":256\r\n:1\r\n").await;
     close(c, task).await;
+    drop(repair);
+    let loading = RecoveryCoordinator::loading(&journal).unwrap();
+    let primary = loading
+        .open_primary(&data, Store::DEFAULT_CACHE_BYTES)
+        .unwrap();
+    let probe = primary.diagnostics();
+    assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 256);
     let (mut c, task) = connect(&loading);
     send(&mut c, "LPUSH queue:q 260").await;
     expect(&mut c, b":1\r\n").await;
+    assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 256);
     primary.recover().unwrap();
+    assert_eq!(probe.list_len(0, b"queue:q").unwrap(), 261);
     send(&mut c, "LRANGE queue:q 0 -1\nRPOP queue:blocked").await;
     let mut expected = String::from("*261\r\n");
     for i in (0..261).rev() {

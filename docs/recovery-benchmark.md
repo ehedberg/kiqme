@@ -63,9 +63,11 @@ to the requested rate to detect saturation.
 
 The benchmark bulk seeds the v1 journal before timing and starts replay into
 an empty, open primary alongside new traffic. This isolates replay from the
-variable cost of opening and checking a large primary. A private probe reads
-LLEN directly from the primary over a separate connection at the end of the
-window. Each list item represents one applied job. The estimated net drain
+variable cost of opening and checking a large primary. The published trials used a private LLEN connection at the end of the
+window. The current harness samples committed list metadata through
+`StoreDiagnostics` under the execution gate and reserves the wire LLEN
+check for the published server. This removes a network round trip from
+the window boundary. Each list item represents one applied job. The estimated net drain
 rate is applied jobs/s minus acknowledged jobs/s. A positive value means the
 backlog shrank. Boundary effects include in-flight jobs and the probe's own
 latency. The harness lets replay finish after traffic stops and asserts the
