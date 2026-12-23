@@ -46,7 +46,7 @@ def prepare(directory, digests, index):
     return [CHECKSUMS, *files]
 
 
-def upload_missing(directory, files, tag, repo):
+def upload_missing(directory, files, tag, repo, checksum_name=CHECKSUMS):
     target = [tag, "--repo", repo]
     release = json.loads(run("gh", "api", f"repos/{repo}/releases/tags/{tag}"))
     existing = {asset["name"]: asset for asset in release["assets"]}
@@ -77,9 +77,9 @@ def upload_missing(directory, files, tag, repo):
         run("gh", "api", "--method", "DELETE", endpoint)
 
     # Record the whole set before a partial upload can leave ambiguous evidence.
-    if CHECKSUMS in missing:
-        run("gh", "release", "upload", *target, str(directory / CHECKSUMS))
-        missing.remove(CHECKSUMS)
+    if checksum_name in missing:
+        run("gh", "release", "upload", *target, str(directory / checksum_name))
+        missing.remove(checksum_name)
     if missing:
         run("gh", "release", "upload", *target, *(str(directory / n) for n in missing))
 

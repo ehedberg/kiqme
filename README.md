@@ -12,6 +12,14 @@ acknowledging them. In a [capacity test](docs/memory-capacity.md), it recovered
 and drained **10 GiB of jobs under a 128 MiB container memory limit** after
 a forced shutdown. The test verified all 2,621,440 payloads.
 
+## Download a standalone binary
+
+Choose a tarball from [GitHub Releases](https://github.com/ehedberg/kiqme/releases)
+for Linux x86_64, Linux ARM64 or Apple silicon. Both Linux builds use static musl.
+[Verify and extract the archive](docs/operations.md#standalone-binaries), then
+run `./kiqme` from the extracted directory for an in-memory server. The bundled
+README explains persistent storage, configuration and connecting Sidekiq.
+
 ## Install on Kubernetes with Helm
 
 With Helm 4 and a default StorageClass, install one persistent kiqme instance
