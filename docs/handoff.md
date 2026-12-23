@@ -1,5 +1,38 @@
 # kiqme project handoff
 
+## Kubernetes packaging
+
+The [Helm chart](../charts/kiqme/README.md) deploys a single StatefulSet
+with a persistent database pair. The ClusterIP defaults to 6379 and targets
+6380. Helm retains the generated password and storage by default. Offline
+rendering requires an existing Secret. See the chart guide for recovery.
+
+The first chart release is pending. Chart 0.1.0 targets server
+`v0.2.0-alpha.1`, which supports all three recovery modes. PR tests
+build the current checkout. Tag tests pull the chart's pinned server version.
+
+Run these from the root with Helm 4, kubectl, kind, Docker, Ruby 3.2+
+and Sidekiq 8.1.6. Use a disposable cluster. The test creates a namespace,
+runs the packaged chart and deletes the namespace on exit.
+
+```sh
+bash ci/helm_render.sh
+kind create cluster --name kiqme-chart
+docker build -t kiqme:chart-test .
+kind load docker-image kiqme:chart-test --name kiqme-chart
+mkdir -p target/helm
+helm package charts/kiqme -d target/helm
+bash ci/helm.sh target/helm/kiqme-0.1.0.tgz --set image.repository=kiqme,image.tag=chart-test
+kind delete cluster --name kiqme-chart
+```
+
+To release, bump Chart.yaml independently of the server and push the
+matching Git tag (for example, `helm-v0.1.0`). The Helm workflow tests
+the package before publishing the same archive to GHCR. Avoid creating
+a GitHub Release for chart tags because that triggers the image workflow.
+Verify public package visibility and the chart quickstart from a clean
+namespace with no registry credentials before announcing it.
+
 ## Restart reliability
 
 [Recovery modes](operations.md#recovery-modes) replace the old boolean.

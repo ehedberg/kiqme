@@ -1,0 +1,44 @@
+{{- if and .Values.metrics.serviceMonitor.enabled (not .Values.metrics.enabled) }}
+{{- fail "ServiceMonitor requires metrics.enabled=true" }}
+{{- end }}
+{{- if and .Values.metrics.enabled (eq (int .Values.service.port) 9121) }}
+{{- fail "Port 9121 is reserved when metrics are enabled" }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: kiqme
+  ports:
+    - name: redis
+      port: {{ .Values.service.port }}
+      targetPort: redis
+    {{- if .Values.metrics.enabled }}
+    - name: metrics
+      port: 9121
+      targetPort: metrics
+    {{- end }}
+{{- if .Values.metrics.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  {{- with .Values.metrics.serviceMonitor.labels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  endpoints:
+    - port: metrics
+      path: /metrics
+{{- end }}

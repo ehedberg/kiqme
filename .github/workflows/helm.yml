@@ -1,0 +1,76 @@
+name: Helm
+on:
+  pull_request:
+    paths:
+      - charts/kiqme/**
+      - ci/helm*
+      - .github/workflows/helm.yml
+  push:
+    tags: ['helm-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash ci/helm_setup.sh
+      - name: Validate and package
+        run: |
+          bash ci/helm_render.sh
+          helm package charts/kiqme
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$GITHUB_REF_NAME" = "helm-v$(awk '/^version:/ {print $2}' charts/kiqme/Chart.yaml)"
+          fi
+      - name: Start disposable cluster
+        run: |
+          curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 -o kind
+          echo '517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889  kind' | sha256sum -c -
+          chmod +x kind
+          ./kind create cluster --wait 120s
+          gem install --user-install --no-document sidekiq -v 8.1.6
+      - name: Test chart lifecycle
+        run: |
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            image="ghcr.io/ehedberg/kiqme:$(awk '/^appVersion:/ {print $2}' charts/kiqme/Chart.yaml)"
+            docker pull "$image"
+          else
+            image=kiqme:chart-test
+            docker build -t "$image" .
+            flags=(--set "image.repository=kiqme,image.tag=chart-test")
+          fi
+          ./kind load docker-image "$image"
+          bash ci/helm.sh kiqme-*.tgz "${flags[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: chart
+          path: kiqme-*.tgz
+          if-no-files-found: error
+  publish:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash ci/helm_setup.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+      - name: Push tested package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push kiqme-*.tgz "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts"
