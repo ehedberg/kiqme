@@ -3,7 +3,8 @@
 ## Kubernetes packaging
 
 The [Helm chart](../charts/kiqme/README.md) deploys a single StatefulSet
-with a persistent database pair. The ClusterIP defaults to 6379 and targets
+with a persistent database pair. Generated Secrets are bound to the claim
+by its UID or a shared storage identifier. The ClusterIP defaults to 6379 and targets
 6380. Helm retains the generated password and storage by default. Offline
 rendering requires an existing Secret. See the chart guide for recovery.
 
@@ -13,7 +14,8 @@ build the current checkout. Tag tests pull the chart's pinned server version.
 
 Run these from the root with Helm 4, kubectl, kind, Docker, Ruby 3.2+
 and Sidekiq 8.1.6. Use a disposable cluster. The test creates a namespace,
-runs the packaged chart and deletes the namespace on exit.
+runs the packaged chart and deletes the namespace on exit. Helm and kubectl
+use a private snapshot of the selected kind context throughout the test.
 
 ```sh
 bash ci/helm_render.sh

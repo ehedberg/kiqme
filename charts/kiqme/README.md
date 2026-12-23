@@ -52,6 +52,11 @@ Sidekiq.configure_server { |config| config.redis = options }
 - Set `persistence.existingClaim` to use an operator-managed claim. Supply
   `auth.existingSecret` or explicitly authorize new credentials as described below.
   The chart never owns or deletes external claims or Secrets.
+- A generated Secret is tied to one claim. Existing claims use their Kubernetes
+  UID. New managed claims and their Secrets share a `kiqme.io/storage-id`
+  annotation. Preserve these annotations on restore. If the binding is absent
+  or mismatched, restore the pair or explicitly set `auth.existingSecret`
+  to the credential you intend to use. Do not copy the identifier to new storage.
 - For offline rendering and GitOps, set `auth.existingSecret` to a Secret
   with a **nonempty** UTF-8 `password` key. Empty passwords disable authentication.
   Offline renders cannot inspect the key. Validate it before deployment.

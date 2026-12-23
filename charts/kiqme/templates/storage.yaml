@@ -1,12 +1,76 @@
+{{- $ns := .Release.Namespace }}
+{{- $external := .Values.auth.existingSecret }}
+{{- $name := default (printf "%s-auth" .Release.Name) $external }}
+{{- $claim := default (printf "%s-data" .Release.Name) .Values.persistence.existingClaim }}
+{{- $live := lookup "v1" "ServiceAccount" $ns "default" }}
+{{- if and (not $live) (not $external) }}
+  {{- fail "Set auth.existingSecret for offline rendering. Automatic generation requires access to the namespace default ServiceAccount." }}
+{{- end }}
+{{- $secret := lookup "v1" "Secret" $ns $name }}
+{{- $pvc := lookup "v1" "PersistentVolumeClaim" $ns $claim }}
+{{- if and $live .Values.persistence.existingClaim (not $pvc) }}
+  {{- fail "persistence.existingClaim does not exist in the release namespace" }}
+{{- end }}
+{{- if and (or $secret (and $live $external)) (not (dig "data" "password" "" $secret)) }}
+  {{- fail (printf "Secret %s must contain a nonempty password key" $name) }}
+{{- end }}
+{{- /* A new managed claim has no Kubernetes UID at render time. Stamp both
+      objects together. Operator-managed claims already have a UID. */}}
+{{- $binding := "" }}
+{{- if .Values.persistence.existingClaim }}
+  {{- if $pvc }}
+    {{- $binding = printf "uid:%s" $pvc.metadata.uid }}
+  {{- end }}
+{{- else }}
+  {{- $binding = dig "metadata" "annotations" "kiqme.io/storage-id" "" $pvc }}
+  {{- if and (not $binding) (not $external) }}
+    {{- $binding = uuidv4 }}
+  {{- end }}
+{{- end }}
+{{- if not $external }}
+{{- $password := "" }}
+{{- if $secret }}
+  {{- if or (not $pvc) (ne $binding (dig "metadata" "annotations" "kiqme.io/storage-id" "" $secret)) }}
+    {{- fail (printf "Secret %s is not bound to claim %s. Restore the matching pair or explicitly select auth.existingSecret." $name $claim) }}
+  {{- end }}
+  {{- $password = $secret.data.password }}
+{{- else }}
+  {{- if .Release.IsUpgrade }}
+    {{- fail (printf "Restore Secret %s before upgrading. To generate new credentials, reinstall with retained storage." $name) }}
+  {{- end }}
+  {{- if and $pvc (not .Values.auth.generateForExistingClaim) }}
+    {{- fail (printf "Claim %s exists without %s. Restore the Secret, set auth.existingSecret, or explicitly set auth.generateForExistingClaim=true to issue new credentials." $claim $name) }}
+  {{- end }}
+  {{- $password = randAlphaNum 48 | b64enc }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  annotations:
+    kiqme.io/storage-id: {{ $binding | quote }}
+    {{- if or .Values.persistence.existingClaim .Values.persistence.retainOnDelete }}
+    helm.sh/resource-policy: keep
+    {{- end }}
+type: Opaque
+data:
+  password: {{ $password | quote }}
+{{- end }}
 {{- $p := .Values.persistence -}}
 {{- if not $p.existingClaim }}
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ .Release.Name }}-data
-  {{- if $p.retainOnDelete }}
+  {{- if or $binding $p.retainOnDelete }}
   annotations:
+    {{- if $binding }}
+    kiqme.io/storage-id: {{ $binding | quote }}
+    {{- end }}
+    {{- if $p.retainOnDelete }}
     helm.sh/resource-policy: keep
+    {{- end }}
   {{- end }}
 spec:
   accessModes: [ReadWriteOnce]
