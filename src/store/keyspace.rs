@@ -43,18 +43,22 @@ impl<'a, 's> Keyspace<'a, 's> {
         op: crate::sorted_set::Write<'_>,
     ) -> Reply<'static> {
         self.track_bytes(key);
-        let id = (self.db, key.to_vec());
-        let incremental = self.commands.store.is_persistent()
-            && self.raw.contains_key(key)
-            && !self.commands.journal.borrow().contains_key(&id);
+        let existing = self.raw.contains_key(key);
         let mut empty = Entry::new(Value::SortedSet(Default::default()));
         let entry = self.raw.get_mut(key).unwrap_or(&mut empty);
         let Value::SortedSet(set) = &mut entry.value else {
             return WRONG;
         };
-        let reply = if incremental {
-            let mut undo = self.commands.sorted_undo.borrow_mut();
-            op.execute(set, Some(undo.entry(id).or_default()))
+        let reply = if existing && self.commands.store.is_persistent() {
+            let mut journal = self.commands.journal.borrow_mut();
+            let image = journal
+                .entry((self.db, key.to_vec()))
+                .or_insert_with(|| BeforeImage::SortedMembers(Default::default()));
+            let undo = match image {
+                BeforeImage::SortedMembers(undo) => Some(undo),
+                BeforeImage::Full(_) => None,
+            };
+            op.execute(set, undo)
         } else {
             op.execute(set, None)
         };

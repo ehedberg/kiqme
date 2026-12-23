@@ -88,13 +88,17 @@ const NUMBER: Reply = Error("ERR value is not an integer or out of range");
 const SYNTAX: Reply = Error("ERR syntax error");
 const OK: Reply = Simple("OK");
 use crate::command::integer as number;
+enum BeforeImage {
+    Full(Option<Entry>),
+    SortedMembers(crate::sorted_set::Undo),
+}
+
 // Only constructed while the store's execution gate is held. This lets EXEC
 // reuse ordinary dispatch without reacquiring the gate for each queued command.
 pub(crate) struct Commands<'a> {
     store: &'a Store,
     now: Cell<SystemTime>,
-    journal: RefCell<BTreeMap<(usize, Data), Option<Entry>>>,
-    sorted_undo: RefCell<BTreeMap<(usize, Data), crate::sorted_set::Undo>>,
+    journal: RefCell<BTreeMap<(usize, Data), BeforeImage>>,
     disk: RefCell<Option<redb::WriteTransaction>>,
     disk_dirty: Cell<bool>,
     storage_error: RefCell<Option<io::Error>>,
@@ -149,45 +153,42 @@ impl Commands<'_> {
             self.journal
                 .borrow_mut()
                 .entry((db, key.to_vec()))
-                .or_insert_with(|| {
-                    // A later whole-key operation (including expiry or deleting
-                    // the last member) needs the original, pre-group value.
-                    let mut original = map.get(key).cloned();
-                    if let Some(undo) = self.sorted_undo.borrow_mut().remove(&(db, key.to_vec())) {
-                        let Value::SortedSet(set) = &mut original.as_mut().unwrap().value else {
+                .and_modify(|image| {
+                    // Reconstruct the pre-group value before a whole-key change.
+                    if let BeforeImage::SortedMembers(undo) = image {
+                        let mut original = map[key].clone();
+                        let Value::SortedSet(set) = &mut original.value else {
                             unreachable!()
                         };
                         undo.restore(set);
+                        *image = BeforeImage::Full(Some(original));
                     }
-                    original
-                });
+                })
+                .or_insert_with(|| BeforeImage::Full(map.get(key).cloned()));
         }
     }
     fn rollback(&self) {
-        for ((db, key), undo) in self.sorted_undo.borrow().iter() {
-            let mut map = self.store.0.databases[*db].keys.lock().unwrap();
-            let entry = map.get_mut(key).unwrap();
-            let after = entry.payload_bytes(key);
-            let Value::SortedSet(set) = &mut entry.value else {
-                unreachable!()
-            };
-            undo.restore(set);
-            self.store
-                .metrics()
-                .dataset_change(after, entry.payload_bytes(key));
-        }
-        for ((db, key), before) in self.journal.borrow().iter() {
+        for ((db, key), image) in self.journal.borrow().iter() {
             let mut map = self.store.0.databases[*db].keys.lock().unwrap();
             let after_bytes = map.get(key).map_or(0, |entry| entry.payload_bytes(key));
-            let before_bytes = before.as_ref().map_or(0, |entry| entry.payload_bytes(key));
+            match image {
+                BeforeImage::SortedMembers(undo) => {
+                    let Value::SortedSet(set) = &mut map.get_mut(key).unwrap().value else {
+                        unreachable!()
+                    };
+                    undo.restore(set);
+                }
+                BeforeImage::Full(Some(original)) => {
+                    map.insert(key.clone(), original.clone());
+                }
+                BeforeImage::Full(None) => {
+                    map.remove(key);
+                }
+            }
+            let before_bytes = map.get(key).map_or(0, |entry| entry.payload_bytes(key));
             self.store
                 .metrics()
                 .dataset_change(after_bytes, before_bytes);
-            map.remove(key);
-            let original = before.clone();
-            if let Some(original) = original {
-                map.insert(key.clone(), original);
-            }
         }
     }
     fn commit(&self) -> io::Result<()> {
@@ -195,21 +196,30 @@ impl Commands<'_> {
             return Ok(());
         };
         let mut changes = vec![];
-        for ((db, key), undo) in self.sorted_undo.borrow().iter() {
+        for ((db, key), image) in self.journal.borrow().iter() {
             let map = self.store.0.databases[*db].keys.lock().unwrap();
-            let Value::SortedSet(set) = &map[key].value else {
-                unreachable!()
-            };
-            crate::persistence::sorted_changes(*db, key, undo, set, &mut changes)?;
-        }
-        for ((db, key), before) in self.journal.borrow().iter() {
-            let map = self.store.0.databases[*db].keys.lock().unwrap();
-            if matches!(before.as_ref().map(|e| &e.value), Some(Value::DiskList(_)))
-                && !matches!(map.get(key).map(|e| &e.value), Some(Value::DiskList(_)))
-            {
-                self.delete_list(*db, key);
+            match image {
+                BeforeImage::SortedMembers(undo) => {
+                    let Value::SortedSet(set) = &map[key].value else {
+                        unreachable!()
+                    };
+                    crate::persistence::sorted_changes(*db, key, undo, set, &mut changes)?;
+                }
+                BeforeImage::Full(before) => {
+                    if matches!(before.as_ref().map(|e| &e.value), Some(Value::DiskList(_)))
+                        && !matches!(map.get(key).map(|e| &e.value), Some(Value::DiskList(_)))
+                    {
+                        self.delete_list(*db, key);
+                    }
+                    crate::persistence::diff(
+                        *db,
+                        key,
+                        before.as_ref(),
+                        map.get(key),
+                        &mut changes,
+                    )?;
+                }
             }
-            crate::persistence::diff(*db, key, before.as_ref(), map.get(key), &mut changes)?;
         }
         if let Some(error) = self.storage_error.borrow_mut().take() {
             return Err(error);
@@ -393,7 +403,6 @@ impl Store {
             let commands = Commands {
                 store: self,
                 now: Cell::new(SystemTime::now()),
-                sorted_undo: RefCell::default(),
                 journal: RefCell::new(BTreeMap::new()),
                 disk: RefCell::new(None),
                 disk_dirty: Cell::new(false),
@@ -684,12 +693,17 @@ mod persistence_tests {
                 c.execute(0, b"ZINCRBY", &[b"z", b"4", b"a"]);
                 c.execute(0, b"ZADD", &[b"z", b"0", b"a", b"1", b"new"]);
                 c.execute(0, b"ZREM", &[b"z", b"b"]);
-                assert!(c.journal.borrow().is_empty());
-                assert_eq!(c.sorted_undo.borrow().len(), 1);
+                assert!(matches!(
+                    c.journal.borrow().get(&(0, b"z".to_vec())),
+                    Some(BeforeImage::SortedMembers(_))
+                ));
                 if replace {
                     c.execute(0, b"ZREMRANGEBYRANK", &[b"z", b"0", b"-1"]);
                     c.execute(0, b"SET", &[b"z", b"other"]);
-                    assert!(c.sorted_undo.borrow().is_empty());
+                    assert!(matches!(
+                        c.journal.borrow().get(&(0, b"z".to_vec())),
+                        Some(BeforeImage::Full(Some(_)))
+                    ));
                 }
                 Err(io::Error::other("abort group"))
             });
@@ -1262,7 +1276,8 @@ mod direct_list_tests {
                 c.execute(0, b"RPOP", &[b"q"]);
                 c.execute(0, b"PEXPIRE", &[b"q", b"600000"]);
                 let journal = c.journal.borrow();
-                let Some(before) = journal.get(&(0, b"q".to_vec())).unwrap() else {
+                let BeforeImage::Full(Some(before)) = journal.get(&(0, b"q".to_vec())).unwrap()
+                else {
                     panic!("expected metadata before-image")
                 };
                 assert!(matches!(&before.value, Value::DiskList(list) if list.len == 10000));
