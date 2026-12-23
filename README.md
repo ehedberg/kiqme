@@ -12,8 +12,31 @@ acknowledging them. In a [capacity test](docs/memory-capacity.md), it recovered
 and drained **10 GiB of jobs under a 128 MiB container memory limit** after
 a forced shutdown. The test verified all 2,621,440 payloads.
 
-Deploy a single persistent instance on Kubernetes with the
-[Helm chart](charts/kiqme/README.md). Install it directly from GHCR.
+## Install on Kubernetes with Helm
+
+With Helm 4 and a default StorageClass, install one persistent kiqme instance
+in the current namespace.
+
+```sh
+helm install kiqme oci://ghcr.io/ehedberg/charts/kiqme --version 0.1.1 --wait
+```
+
+The chart exposes `kiqme:6379` inside the cluster and generates a password
+in the `kiqme-auth` Secret. See the [Helm guide](charts/kiqme/README.md#install)
+to connect Sidekiq or [verify the chart and install by digest](charts/kiqme/README.md#verify-and-install-by-digest).
+
+## Pull the container image
+
+Docker selects the Linux amd64 or arm64 image for your platform.
+Use an explicit version because there is no `latest` tag.
+
+```sh
+docker pull ghcr.io/ehedberg/kiqme:v0.2.0-alpha.1
+```
+
+See how to [verify the image](docs/operations.md#verify-a-release) and
+[run it with persistent storage](docs/operations.md#container-image).
+Use the image name above in place of `kiqme:local` in the Docker example.
 
 ## Try it locally
 
@@ -61,7 +84,7 @@ CLI and verifies that a job runs.
   recover it if the worker crashes.
 - Lua support is limited to two Sidekiq scheduler scripts. Check the command
   reference before using plugins or sharing the server with other apps.
-- Authentication is off by default. Review [authentication and network security](docs/operations.md#authentication)
+- Outside the Helm chart, authentication is off by default. Review [authentication and network security](docs/operations.md#authentication)
   before exposing the server beyond localhost.
 
 ## Documentation
