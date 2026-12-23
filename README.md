@@ -12,6 +12,10 @@ acknowledging them. In a [capacity test](docs/memory-capacity.md), it recovered
 and drained **10 GiB of jobs under a 128 MiB container memory limit** after
 a forced shutdown. The test verified all 2,621,440 payloads.
 
+Deploy a single persistent instance on Kubernetes with the
+[Helm chart](charts/kiqme/README.md). The chart includes a source checkout
+quickstart while the first OCI release is pending.
+
 ## Try it locally
 
 With Rust and Cargo installed, run this from the repository root.

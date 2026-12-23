@@ -1,0 +1,25 @@
+image:
+  repository: ghcr.io/ehedberg/kiqme
+  tag: "" # Defaults to Chart.appVersion
+service:
+  port: 6379
+persistence:
+  size: 8Gi
+  storageClass: ""
+  existingClaim: ""
+  retainOnDelete: true
+auth:
+  existingSecret: ""
+  generateForExistingClaim: false
+recoveryMode: "off"
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 256Mi
+metrics:
+  enabled: false
+  serviceMonitor:
+    enabled: false
+    labels: {}

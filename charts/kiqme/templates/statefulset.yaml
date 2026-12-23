@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name | quote }}
+spec:
+  serviceName: {{ .Release.Name | quote }}
+  replicas: 1
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/name: kiqme
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kiqme
+          image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          env:
+            - name: KIQME_DATA
+              value: /data/kiqme.redb
+            - name: KIQME_RECOVERY_MODE
+              value: {{ .Values.recoveryMode | quote }}
+            - name: KIQME_REQUIREPASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (printf "%s-auth" .Release.Name) .Values.auth.existingSecret | quote }}
+                  key: password
+            {{- if .Values.metrics.enabled }}
+            - name: KIQME_METRICS_BIND
+              value: "0.0.0.0:9121"
+            {{- end }}
+          ports:
+            - name: redis
+              containerPort: 6380
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: 9121
+            {{- end }}
+          readinessProbe:
+            tcpSocket:
+              port: redis
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-data" .Release.Name) .Values.persistence.existingClaim | quote }}
