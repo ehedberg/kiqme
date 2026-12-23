@@ -88,12 +88,17 @@ const NUMBER: Reply = Error("ERR value is not an integer or out of range");
 const SYNTAX: Reply = Error("ERR syntax error");
 const OK: Reply = Simple("OK");
 use crate::command::integer as number;
+enum BeforeImage {
+    Full(Option<Entry>),
+    SortedMembers(crate::sorted_set::Undo),
+}
+
 // Only constructed while the store's execution gate is held. This lets EXEC
 // reuse ordinary dispatch without reacquiring the gate for each queued command.
 pub(crate) struct Commands<'a> {
     store: &'a Store,
     now: Cell<SystemTime>,
-    journal: RefCell<BTreeMap<(usize, Data), Option<Entry>>>,
+    journal: RefCell<BTreeMap<(usize, Data), BeforeImage>>,
     disk: RefCell<Option<redb::WriteTransaction>>,
     disk_dirty: Cell<bool>,
     storage_error: RefCell<Option<io::Error>>,
@@ -148,22 +153,42 @@ impl Commands<'_> {
             self.journal
                 .borrow_mut()
                 .entry((db, key.to_vec()))
-                .or_insert_with(|| map.get(key).cloned());
+                .and_modify(|image| {
+                    // Reconstruct the pre-group value before a whole-key change.
+                    if let BeforeImage::SortedMembers(undo) = image {
+                        let mut original = map[key].clone();
+                        let Value::SortedSet(set) = &mut original.value else {
+                            unreachable!()
+                        };
+                        undo.restore(set);
+                        *image = BeforeImage::Full(Some(original));
+                    }
+                })
+                .or_insert_with(|| BeforeImage::Full(map.get(key).cloned()));
         }
     }
     fn rollback(&self) {
-        for ((db, key), before) in self.journal.borrow().iter() {
+        for ((db, key), image) in self.journal.borrow().iter() {
             let mut map = self.store.0.databases[*db].keys.lock().unwrap();
             let after_bytes = map.get(key).map_or(0, |entry| entry.payload_bytes(key));
-            let before_bytes = before.as_ref().map_or(0, |entry| entry.payload_bytes(key));
+            match image {
+                BeforeImage::SortedMembers(undo) => {
+                    let Value::SortedSet(set) = &mut map.get_mut(key).unwrap().value else {
+                        unreachable!()
+                    };
+                    undo.restore(set);
+                }
+                BeforeImage::Full(Some(original)) => {
+                    map.insert(key.clone(), original.clone());
+                }
+                BeforeImage::Full(None) => {
+                    map.remove(key);
+                }
+            }
+            let before_bytes = map.get(key).map_or(0, |entry| entry.payload_bytes(key));
             self.store
                 .metrics()
                 .dataset_change(after_bytes, before_bytes);
-            map.remove(key);
-            let original = before.clone();
-            if let Some(original) = original {
-                map.insert(key.clone(), original);
-            }
         }
     }
     fn commit(&self) -> io::Result<()> {
@@ -171,14 +196,30 @@ impl Commands<'_> {
             return Ok(());
         };
         let mut changes = vec![];
-        for ((db, key), before) in self.journal.borrow().iter() {
+        for ((db, key), image) in self.journal.borrow().iter() {
             let map = self.store.0.databases[*db].keys.lock().unwrap();
-            if matches!(before.as_ref().map(|e| &e.value), Some(Value::DiskList(_)))
-                && !matches!(map.get(key).map(|e| &e.value), Some(Value::DiskList(_)))
-            {
-                self.delete_list(*db, key);
+            match image {
+                BeforeImage::SortedMembers(undo) => {
+                    let Value::SortedSet(set) = &map[key].value else {
+                        unreachable!()
+                    };
+                    crate::persistence::sorted_changes(*db, key, undo, set, &mut changes)?;
+                }
+                BeforeImage::Full(before) => {
+                    if matches!(before.as_ref().map(|e| &e.value), Some(Value::DiskList(_)))
+                        && !matches!(map.get(key).map(|e| &e.value), Some(Value::DiskList(_)))
+                    {
+                        self.delete_list(*db, key);
+                    }
+                    crate::persistence::diff(
+                        *db,
+                        key,
+                        before.as_ref(),
+                        map.get(key),
+                        &mut changes,
+                    )?;
+                }
             }
-            crate::persistence::diff(*db, key, before.as_ref(), map.get(key), &mut changes)?;
         }
         if let Some(error) = self.storage_error.borrow_mut().take() {
             return Err(error);
@@ -634,6 +675,86 @@ impl Store {
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
+
+    #[test]
+    fn sorted_member_journal_preserves_first_scores_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.redb");
+        let store = Store::open(&path).unwrap();
+        store
+            .with_commands(true, |c| {
+                c.execute(0, b"ZADD", &[b"z", b"2", b"a", b"1", b"b", b"3", b"c"]);
+                Ok(())
+            })
+            .unwrap();
+        let bytes = store.metrics().dataset_memory().0;
+        for replace in [false, true] {
+            let result: io::Result<()> = store.with_commands(true, |c| {
+                c.execute(0, b"ZINCRBY", &[b"z", b"4", b"a"]);
+                c.execute(0, b"ZADD", &[b"z", b"0", b"a", b"1", b"new"]);
+                c.execute(0, b"ZREM", &[b"z", b"b"]);
+                assert!(matches!(
+                    c.journal.borrow().get(&(0, b"z".to_vec())),
+                    Some(BeforeImage::SortedMembers(_))
+                ));
+                if replace {
+                    c.execute(0, b"ZREMRANGEBYRANK", &[b"z", b"0", b"-1"]);
+                    c.execute(0, b"SET", &[b"z", b"other"]);
+                    assert!(matches!(
+                        c.journal.borrow().get(&(0, b"z".to_vec())),
+                        Some(BeforeImage::Full(Some(_)))
+                    ));
+                }
+                Err(io::Error::other("abort group"))
+            });
+            assert!(result.is_err());
+            assert_eq!(store.metrics().dataset_memory().0, bytes);
+            store
+                .with_commands(false, |c| {
+                    let Scored(rows) = c.execute(0, b"ZRANGE", &[b"z", b"0", b"-1", b"WITHSCORES"])
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(
+                        rows,
+                        [
+                            (b"b".to_vec(), 1.),
+                            (b"a".to_vec(), 2.),
+                            (b"c".to_vec(), 3.)
+                        ]
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+        store
+            .with_commands(true, |c| {
+                c.execute(0, b"ZPOPMIN", &[b"z"]);
+                c.execute(0, b"ZADD", &[b"z", b"4", b"a", b"3", b"\xff"]);
+                c.execute(0, b"ZINCRBY", &[b"z", b"-1", b"a"]);
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        Store::open(&path)
+            .unwrap()
+            .with_commands(false, |c| {
+                let Scored(rows) = c.execute(
+                    0,
+                    b"ZRANGE",
+                    &[b"z", b"3", b"3", b"BYSCORE", b"REV", b"WITHSCORES"],
+                ) else {
+                    panic!()
+                };
+                assert_eq!(
+                    rows,
+                    [(vec![255], 3.), (b"c".to_vec(), 3.), (b"a".to_vec(), 3.)]
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn failed_commit_rolls_back_and_fails_closed_until_reopen() {
         let dir = tempfile::tempdir().unwrap();
@@ -1155,7 +1276,8 @@ mod direct_list_tests {
                 c.execute(0, b"RPOP", &[b"q"]);
                 c.execute(0, b"PEXPIRE", &[b"q", b"600000"]);
                 let journal = c.journal.borrow();
-                let Some(before) = journal.get(&(0, b"q".to_vec())).unwrap() else {
+                let BeforeImage::Full(Some(before)) = journal.get(&(0, b"q".to_vec())).unwrap()
+                else {
                     panic!("expected metadata before-image")
                 };
                 assert!(matches!(&before.value, Value::DiskList(list) if list.len == 10000));

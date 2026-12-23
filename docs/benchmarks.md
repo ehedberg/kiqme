@@ -2,6 +2,7 @@
 
 ## Results
 
+- [Scheduled job and retry promotion against Redis](promotion-benchmark.md)
 - [Sidekiq throughput and latency against Redis](sidekiq-redis-benchmark.md)
 - [List operations against Redis](redis-lists-benchmark.md)
 - [Queue capacity under a 128 MiB limit](memory-capacity.md)

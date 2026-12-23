@@ -1,5 +1,14 @@
 # kiqme project handoff
 
+## Promotion benchmark
+
+The [Sidekiq promotion benchmark](promotion-benchmark.md) compares batches
+of 100 due jobs at 1k, 10k and 100k before and after indexing. Sorted sets
+now share member bytes between a hash map and a score-ordered tree. Existing
+sets journal changed members until a whole-key operation requires a full
+before-image. See [storage](storage.md#mutation-boundaries-and-command-families)
+for rollback details. The disk format is unchanged.
+
 ## Production image
 
 The root Dockerfile is separate from the memory-capacity test image.

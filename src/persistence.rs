@@ -378,6 +378,23 @@ fn records(db: usize, key: &[u8], entry: Option<&Entry>) -> io::Result<BTreeMap<
     }
     Ok(out)
 }
+pub(crate) fn sorted_changes(
+    db: usize,
+    key: &[u8],
+    undo: &crate::sorted_set::Undo,
+    set: &crate::sorted_set::SortedSet,
+    changes: &mut Vec<Change>,
+) -> io::Result<()> {
+    let mut prefix = prefix(db, key)?;
+    prefix.push(5);
+    for (member, score) in undo.changes(set) {
+        let mut record = prefix.clone();
+        record.extend_from_slice(member);
+        changes.push((record, score.map(|n| n.to_be_bytes().to_vec())));
+    }
+    Ok(())
+}
+
 pub(crate) fn diff(
     db: usize,
     key: &[u8],
