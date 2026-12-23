@@ -26,7 +26,7 @@ With Docker Desktop running, start an in-memory server on localhost.
 Docker selects the ARM64 image on Apple silicon and amd64 on Intel Macs.
 
 ```sh
-docker run --rm -p 127.0.0.1:6380:6380 ghcr.io/ehedberg/kiqme:v0.2.0-alpha.1
+docker run --rm -p 127.0.0.1:6380:6380 ghcr.io/ehedberg/kiqme:v0.2.0
 ```
 
 To run natively, install Rust and Cargo, clone this repository and run
@@ -52,7 +52,7 @@ Docker selects the Linux amd64 or arm64 image for your platform.
 Use an explicit version because there is no `latest` tag.
 
 ```sh
-docker pull ghcr.io/ehedberg/kiqme:v0.2.0-alpha.1
+docker pull ghcr.io/ehedberg/kiqme:v0.2.0
 ```
 
 See how to [verify the image](docs/operations.md#verify-a-release) and
