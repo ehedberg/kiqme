@@ -5,12 +5,17 @@
 [Recovery modes](operations.md#recovery-modes) replace the old boolean.
 The CLI uses `RecoveryCoordinator::paired` in all persistent modes.
 Keep `.ingress` with the primary, even in off mode. Use fresh schema 3 files.
+The primary starts with an immutable pair ID checked before admission,
+including after SIGKILL. Recreate pre-header development databases.
+Use `RecoveryCoordinator::paired` for paired snapshots and live data.
+Standalone `Store::open` rejects either half and paired snapshots.
 Worker state lives in the companion both during replay and afterward.
 Counters and metrics commit there directly, so replay cannot double them.
 See [command boundaries](commands.md#full-recovery) for reserved keys,
 temporary counts and unsupported cross-store operations.
 
-Run `cargo build --example recovery_fixture` followed by
+Persistent Sidekiq CI runs the recovery smoke test. For a local run, use
+`cargo build --example recovery_fixture` followed by
 `ruby -I../sidekiq/lib examples/sidekiq_recovery_smoke.rb`. The fixture
 holds publication until the Ruby test has observed live work, started a
 second CLI and exercised the Busy page controls. This needs Rack and its

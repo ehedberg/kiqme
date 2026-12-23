@@ -88,8 +88,14 @@ impl RecoveryCoordinator {
         if self.0.claimed.swap(true, Ordering::AcqRel) {
             return Err(io::Error::other("recovery already claimed"));
         }
-        let primary = Store::open_with_info(path, cache_bytes, self.0.info.clone())?;
-        primary.attach(self.staging().unwrap())?;
+        let staging = self.staging().unwrap();
+        let primary = Store::open_with_info(
+            path,
+            cache_bytes,
+            self.0.info.clone(),
+            staging.primary_mode(),
+        )?;
+        primary.attach(staging)?;
         // Repeat on every restart in case a previous directory sync failed.
         // No replay can retire journal rows until this succeeds.
         sync(path)?;
@@ -179,7 +185,7 @@ impl RecoveryOwner {
         })?;
         // The database has already been detached from all staging clones.
         route.0.staging.lock().unwrap().take();
-        primary.with_commands(true, |_| primary.save_summary(None))?;
+
         Ok(primary)
     }
 }
@@ -273,6 +279,9 @@ impl RecoveryCoordinator {
                 return Ok(None);
             }
             let changed = active.0.databases[db].changed.notified();
+            let worker_changed = active.0.companion.get().unwrap_or(active).0.databases[db]
+                .changed
+                .notified();
             let (reply, elapsed) = if active.is_persistent() {
                 let args: Vec<_> = args.iter().map(|a| a.to_vec()).collect();
                 active
@@ -280,7 +289,14 @@ impl RecoveryCoordinator {
                         let a: Vec<_> = args.iter().map(Vec::as_slice).collect();
                         commands.begin_command();
                         let start = std::time::Instant::now();
-                        let reply = commands.execute(db, b"BRPOP", &a);
+                        let mut frame = vec![b"BRPOP".as_slice()];
+                        frame.extend_from_slice(&a);
+                        let reply = match commands.plan(db, &[&frame], false) {
+                            Ok(target) => {
+                                commands.routed(target, |c| Ok(c.execute(db, b"BRPOP", &a)))?
+                            }
+                            Err(error) => error,
+                        };
                         Ok((reply, start.elapsed()))
                     })
                     .await?
@@ -302,6 +318,7 @@ impl RecoveryCoordinator {
             tokio::select! {
                 _ = shutdown.cancelled() => return Ok(None),
                 _ = changed => (),
+                _ = worker_changed => (),
                 _ = tokio::time::sleep_until(end), if !delay.is_zero() => return Ok(Some(NullArray)),
             }
         }

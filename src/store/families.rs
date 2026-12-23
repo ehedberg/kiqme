@@ -290,7 +290,7 @@ impl Keyspace<'_, '_> {
         let extra = workers
             .iter()
             .flat_map(|m| m.iter())
-            .filter(|(k, v)| !companion::summary_key(k) && v.live(now));
+            .filter(|(_, v)| v.live(now));
         scan.page(
             self.iter()
                 .chain(extra)

@@ -1,119 +1,8 @@
 //! Worker data has one owner across startup and publication. In particular,
 //! heartbeat RPOP must return a real signal once, never replay a destructive read.
+use super::routing::worker_key;
 use super::*;
 use crate::resp::{Limits, Protocol};
-use std::collections::HashSet;
-
-fn worker_key(key: &[u8]) -> bool {
-    if matches!(key, b"processes" | b"process_cleanup" | b"dear-leader")
-        || [b"stat:".as_slice(), b"h|", b"j|", b"it-"]
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
-    {
-        return true;
-    }
-    // Sidekiq::Component#identity = hostname:pid:SecureRandom.hex(6).
-    if key.ends_with(b":work") || key.ends_with(b"-signals") {
-        return true;
-    }
-    let mut parts = key.rsplitn(3, |b| *b == b':');
-    let (Some(nonce), Some(pid), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    nonce.len() == 12
-        && nonce.iter().all(u8::is_ascii_hexdigit)
-        && !pid.is_empty()
-        && pid.iter().all(u8::is_ascii_digit)
-}
-
-impl Commands<'_> {
-    pub(crate) fn worker_command(&self, db: usize, args: &[&[u8]]) -> bool {
-        let Some(&key) = args.get(1) else {
-            return false;
-        };
-        if summary_key(key) {
-            return false;
-        }
-        let cmd = args[0].to_ascii_uppercase();
-        if matches!(
-            cmd.as_slice(),
-            b"AUTH"
-                | b"HELLO"
-                | b"CLIENT"
-                | b"PING"
-                | b"ECHO"
-                | b"SELECT"
-                | b"INFO"
-                | b"SCRIPT"
-                | b"EVALSHA"
-                | b"SCAN"
-        ) {
-            return false;
-        }
-        if worker_key(key) {
-            return true;
-        }
-        let owner = self.companion().unwrap_or(self.store);
-        let keys = owner.0.databases[db].keys.lock().unwrap();
-        let registered = match keys.get(b"processes".as_slice()).map(|e| &e.value) {
-            Some(Value::Set(set)) => set.contains(key),
-            _ => false,
-        };
-        registered || keys.contains_key(key)
-    }
-
-    // ProcessSet also accepts opaque identities. Include registrations and
-    // lookups queued in this transaction without rescanning it for every key.
-    pub(crate) fn worker_transaction(
-        &self,
-        db: usize,
-        frames: &[Vec<&[u8]>],
-    ) -> Result<bool, Reply<'static>> {
-        let mut ids = HashSet::new();
-        for args in frames {
-            if let [op, b"processes", members @ ..] = args.as_slice()
-                && (op.eq_ignore_ascii_case(b"SADD") || op.eq_ignore_ascii_case(b"SISMEMBER"))
-            {
-                ids.extend(members.iter().copied().filter(|key| !summary_key(key)));
-            }
-        }
-        let mut owner = None;
-        for args in frames {
-            let registration = matches!(
-                args[0].to_ascii_uppercase().as_slice(),
-                b"HSET" | b"HMGET" | b"EXPIRE" | b"PEXPIRE"
-            ) && args.get(1).is_some_and(|key| ids.contains(key));
-            let worker = registration || self.worker_command(db, args);
-            if self.mixed_keys(db, args)
-                || args[0].eq_ignore_ascii_case(b"FLUSHDB")
-                || owner.is_some_and(|previous| previous != worker)
-            {
-                return Err(Error("EXECABORT Cannot mix worker and job keys"));
-            }
-            owner = Some(worker);
-        }
-        Ok(owner.unwrap_or(false))
-    }
-
-    // An operation cannot atomically update both files. Never expose saved
-    // summaries by accidentally routing a primary key to the companion.
-    pub(crate) fn mixed_keys(&self, db: usize, args: &[&[u8]]) -> bool {
-        if args.len() < 3 {
-            return false;
-        }
-        let step = match args[0].to_ascii_uppercase().as_slice() {
-            b"MSET" => 2,
-            b"DEL" | b"UNLINK" | b"EXISTS" | b"MGET" => 1,
-            _ => return false,
-        };
-        let worker = self.worker_command(db, args);
-        args[1..]
-            .iter()
-            .step_by(step)
-            .skip(1)
-            .any(|k| self.worker_command(db, &[args[0], k]) != worker)
-    }
-}
 
 pub(super) fn full_count(args: &[&[u8]]) -> Option<i64> {
     if let Some(n) = ingress::count(args) {
@@ -123,6 +12,7 @@ pub(super) fn full_count(args: &[&[u8]]) -> Option<i64> {
         [cmd, key, values @ ..]
             if cmd.eq_ignore_ascii_case(b"RPUSH")
                 && key.starts_with(b"queue:")
+                && !worker_key(key)
                 && !values.is_empty() =>
         {
             Some(values.len() as i64)
@@ -196,18 +86,17 @@ impl Commands<'_> {
         args: &[&[u8]],
     ) -> io::Result<Option<Reply<'static>>> {
         let cmd = args[0].to_ascii_uppercase();
-        if self.worker_command(db, args)
-            || matches!(
-                cmd.as_slice(),
-                b"AUTH" | b"HELLO" | b"SELECT" | b"PING" | b"CLIENT" | b"INFO" | b"SCRIPT"
-            )
-        {
+        if matches!(
+            cmd.as_slice(),
+            b"AUTH" | b"HELLO" | b"SELECT" | b"PING" | b"CLIENT" | b"INFO" | b"SCRIPT"
+        ) {
             return Ok(None);
         }
         if let Some(n) = full_count(args) {
             self.admit(db, &[args.to_vec()])?;
             return Ok(Some(Integer(n)));
         }
+        let summary = &self.store.0.saved[db];
         Ok(Some(match (cmd.as_slice(), &args[1..]) {
             (b"EVALSHA", [_, b"1", b"schedule" | b"retry", _]) => {
                 if !self.store.0.scripts.contains(args[1]) {
@@ -219,21 +108,13 @@ impl Commands<'_> {
                 }
             }
             (b"LINDEX", [b"queue:default", b"-1"]) => Null,
-            (b"SSCAN", [b"queues", ..]) => self.execute(db, &cmd, &args[1..]),
-            (b"LLEN", [key]) if key.starts_with(b"queue:") => self.saved_count(db, key),
-            (b"ZCARD", [key @ (b"dead" | b"schedule" | b"retry")]) => self.saved_count(db, key),
+            (b"SSCAN", [b"queues", ..]) => summary.scan(&args[1..]),
+            (b"LLEN", [key]) if key.starts_with(b"queue:") => summary.count(key),
+            (b"ZCARD", [key @ (b"dead" | b"schedule" | b"retry")]) => summary.count(key),
             _ => Error("LOADING kiqme is recovering"),
         }))
     }
-    fn saved_count(&self, db: usize, key: &[u8]) -> Reply<'static> {
-        match self.execute(db, b"GET", &[key]) {
-            Owned(value) => Integer(number(&value).unwrap_or_default()),
-            Null => Integer(0),
-            other => other,
-        }
-    }
 }
-
 pub(super) fn replay_record(c: &Commands<'_>, record: &[u8]) -> io::Result<()> {
     let invalid = || io::Error::other("invalid ingress record");
     let (&db, mut bytes) = record.split_first().ok_or_else(invalid)?;
@@ -275,66 +156,6 @@ pub(super) fn replay_record(c: &Commands<'_>, record: &[u8]) -> io::Result<()> {
 // The Busy page sums individual queue lengths. Mirror just the registry and
 // cardinalities, never queued payloads. A saved summary may lag a primary commit.
 pub(super) fn summary_key(key: &[u8]) -> bool {
-    matches!(key, b"queues" | b"schedule" | b"retry" | b"dead") || key.starts_with(b"queue:")
-}
-impl Store {
-    pub(super) fn save_summary(
-        &self,
-        changed: Option<&BTreeMap<(usize, Data), BeforeImage>>,
-    ) -> io::Result<()> {
-        let Some(worker) = self.0.companion.get() else {
-            return Ok(());
-        };
-        if worker.0.ingress.as_ref().unwrap().active() {
-            return Ok(());
-        }
-        let mut keys = Vec::new();
-        if let Some(changes) = changed {
-            keys.extend(changes.keys().filter(|(_, k)| summary_key(k)).cloned());
-        } else {
-            for (db, database) in self.0.databases.iter().enumerate() {
-                for source in [database, &worker.0.databases[db]] {
-                    keys.extend(
-                        source
-                            .keys
-                            .lock()
-                            .unwrap()
-                            .keys()
-                            .filter(|k| summary_key(k))
-                            .map(|k| (db, k.clone())),
-                    );
-                }
-            }
-        }
-        if keys.is_empty() {
-            return Ok(());
-        }
-        worker.with_commands(true, |c| {
-            for (db, key) in keys {
-                let value = self.0.databases[db]
-                    .keys
-                    .lock()
-                    .unwrap()
-                    .get(&key)
-                    .and_then(|entry| match &entry.value {
-                        Value::Set(set) if key == b"queues" => Some(Value::Set(set.clone())),
-                        Value::DiskList(list) => {
-                            Some(Value::String(list.len.to_string().into_bytes()))
-                        }
-                        Value::SortedSet(set) => {
-                            Some(Value::String(set.entries().len().to_string().into_bytes()))
-                        }
-                        _ => None,
-                    });
-                let mut raw = worker.0.databases[db].keys.lock().unwrap();
-                let mut map = Keyspace::new(&mut raw, c, db);
-                if let Some(value) = value {
-                    map.insert(key, Entry::new(value));
-                } else {
-                    map.remove(&key);
-                }
-            }
-            Ok(())
-        })
-    }
+    matches!(key, b"queues" | b"schedule" | b"retry" | b"dead")
+        || (key.starts_with(b"queue:") && !worker_key(key))
 }

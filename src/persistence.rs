@@ -1,3 +1,4 @@
+pub(crate) mod header;
 mod startup;
 use crate::store::{Data, Entry, SnapshotStatus, Value};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
@@ -9,6 +10,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+pub(crate) const SUMMARY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("busy_summary");
 const RECORDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kiqme_records");
 const SCHEMA: TableDefinition<u8, u64> = TableDefinition::new("kiqme_schema");
 const VERSION: u64 = 3;
@@ -17,6 +19,13 @@ const WORKERS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("snapshot_wo
 const SIGNALS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("snapshot_signals");
 type Databases = [HashMap<Data, Entry>; 16];
 pub(crate) type Change = (Vec<u8>, Option<Vec<u8>>);
+#[derive(Clone, Copy)]
+pub(crate) enum OpenMode {
+    Standalone,
+    Bootstrap,
+    Paired(u128),
+}
+
 pub(crate) struct Persistence {
     pub(crate) db: std::sync::Arc<redb::Database>,
     #[cfg(test)]
@@ -78,6 +87,7 @@ impl Persistence {
             ),
         ];
         if let Some(worker) = &worker {
+            tables.push((worker, SUMMARY, SUMMARY));
             tables.push((worker, RECORDS, WORKERS));
             tables.push((worker, crate::disk_list::ELEMENTS, SIGNALS));
             write
@@ -115,22 +125,55 @@ impl Persistence {
         Ok(SnapshotStatus::Synced)
     }
 
-    pub(crate) fn open(path: &Path, cache_bytes: usize) -> io::Result<(Self, Databases)> {
+    pub(crate) fn open(
+        path: &Path,
+        cache_bytes: usize,
+        mode: OpenMode,
+    ) -> io::Result<(Self, Databases)> {
         let mut builder = redb::Database::builder();
         builder.set_cache_size(cache_bytes);
         builder.set_check_integrity_on_open(true);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
+            .create(!matches!(mode, OpenMode::Paired(_)))
             .truncate(false)
             .open(path)?;
-        let backend = startup::Startup::new(redb::backends::FileBackend::new(file));
+        let id = header::read(&file)?;
+        let wrong_mode = || error("paired storage requires RecoveryCoordinator::paired");
+        match mode {
+            OpenMode::Paired(expected) if id != Some(expected) => {
+                return Err(error("companion identity mismatch"));
+            }
+            OpenMode::Standalone if id.is_some() => return Err(wrong_mode()),
+            _ => {}
+        }
+        let backend = startup::Startup::with_prefix(
+            redb::backends::FileBackend::new(file),
+            if id.is_some() { header::SIZE } else { 0 },
+        );
         let db = builder
             .create_with_backend(backend.clone())
             .map_err(error)?;
         backend.finish().map_err(error)?;
-        Self::load(std::sync::Arc::new(db))
+        // Reject snapshots and journals before load can initialize tables
+        // or the standalone store can expire records.
+        if !matches!(mode, OpenMode::Paired(_)) {
+            use redb::TableHandle;
+            let read = db.begin_read().map_err(error)?;
+            for table in read.list_tables().map_err(error)? {
+                if table.name() == "kiqme_ingress_id"
+                    || (matches!(mode, OpenMode::Standalone) && table.name() == PAIR.name())
+                {
+                    return Err(wrong_mode());
+                }
+            }
+        }
+        let (disk, maps) = Self::load(std::sync::Arc::new(db))?;
+        if let Some(id) = id {
+            disk.verify_pair(id)?;
+        }
+        Ok((disk, maps))
     }
 
     pub(crate) fn load(db: std::sync::Arc<redb::Database>) -> io::Result<(Self, Databases)> {
@@ -150,6 +193,7 @@ impl Persistence {
             write
                 .open_table(crate::disk_list::ELEMENTS)
                 .map_err(error)?;
+            write.open_table(SUMMARY).map_err(error)?;
             let records = write.open_table(RECORDS).map_err(error)?;
             if version.is_none() {
                 if !records.is_empty().map_err(error)? {
@@ -247,17 +291,16 @@ impl Persistence {
             maps,
         ))
     }
-    // A clean file exposes its identity without rebuilding the dataset. Dirty
-    // primaries need redb repair first, so check again before replay in all cases.
     pub(crate) fn preflight(path: &Path, expected: Option<u128>) -> io::Result<()> {
         if !path.symlink_metadata()?.is_file() {
             return Err(invalid());
         }
-        let db = match redb::Database::builder().open_read_only(path) {
-            Ok(db) => db,
-            Err(redb::DatabaseError::RepairAborted) if expected.is_some() => return Ok(()),
-            Err(e) => return Err(error(e)),
-        };
+        if let Some(id) = expected {
+            return header::verify(path, id);
+        }
+        let db = redb::Database::builder()
+            .open_read_only(path)
+            .map_err(error)?;
         let read = db.begin_read().map_err(error)?;
         let version = read
             .open_table(SCHEMA)
@@ -269,11 +312,10 @@ impl Persistence {
             return Err(error("unsupported kiqme storage schema version"));
         }
         let pair = read.open_table(PAIR).map_err(error)?;
-        match expected {
-            Some(id) if pair.get(0).map_err(error)?.is_some_and(|v| v.value() == id) => Ok(()),
-            None if pair.get(1).map_err(error)?.is_some() => Ok(()),
-            _ => Err(error("missing or mismatched .ingress companion")),
+        if pair.get(1).map_err(error)?.is_none() {
+            return Err(error("missing .ingress companion"));
         }
+        Ok(())
     }
 
     pub(crate) fn verify_pair(&self, id: u128) -> io::Result<()> {
@@ -298,7 +340,11 @@ impl Persistence {
             // Restoring a snapshot is repeatable until the new pair ID commits.
             let read = self.db.begin_read().map_err(error)?;
             let dest = worker.begin()?;
-            for (src, dst) in [(WORKERS, RECORDS), (SIGNALS, crate::disk_list::ELEMENTS)] {
+            for (src, dst) in [
+                (SUMMARY, SUMMARY),
+                (WORKERS, RECORDS),
+                (SIGNALS, crate::disk_list::ELEMENTS),
+            ] {
                 let source = read.open_table(src).map_err(error)?;
                 let mut out = dest.open_table(dst).map_err(error)?;
                 for row in source.iter().map_err(error)? {

@@ -35,7 +35,16 @@ async fn main() -> io::Result<()> {
     let mut id = 0;
     loop {
         tokio::select! {
-            result=&mut publish, if !published=>{result??;published=true;println!("ready");}
+            result=&mut publish, if !published=>{let store=result??;
+                published=true;
+                println!("ready");
+                tokio::task::spawn_blocking(move || {
+                    let mut line=String::new();
+                    if io::stdin().read_line(&mut line).is_ok() && line.trim()=="sweep" {
+                        store.purge().expect("maintenance sweep");
+                        println!("saved");
+                    }
+                });}
             socket=listener.accept()=>{
                 let (socket,_)=socket?;
                 id+=1;

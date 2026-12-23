@@ -12,9 +12,9 @@ class RecoveryJob
   include Sidekiq::Job
 
   def perform(path, hold = false)
-    File.write(path, "started")
+    File.open(path, "a") { |file| file.puts "started" }
     sleep 0.05 while hold && !File.exist?("#{path}.release")
-    File.write(path, "done")
+    File.open(path, "a") { |file| file.puts "done" }
   end
 end
 
@@ -77,6 +77,8 @@ Dir.mktmpdir do |dir|
     wait_for("in-flight job") { File.exist?(first) }
     RecoveryJob.set(queue: "parked").perform_async("#{dir}/parked")
     RecoveryJob.perform_in(3600, "#{dir}/future")
+    server.puts("sweep")
+    raise "Summary checkpoint failed" unless server.gets&.strip == "saved"
     Process.kill("KILL", server.pid)
     server.close
     server, = start_server(db, port)
@@ -94,18 +96,23 @@ Dir.mktmpdir do |dir|
     control(web, {"identity" => live.identity, "quiet" => "1"})
     wait_for("quiet heartbeat") { Sidekiq::ProcessSet[live.identity]&.stopping? }
     File.write("#{first}.release", "")
-    wait_for("existing job completion") { File.read(first) == "done" }
+    wait_for("existing job completion") { File.read(first).include?("done") }
     control(web, {"identity" => live.identity, "stop" => "1"})
-    wait_for("remote shutdown") { Process.waitpid(live["pid"], Process::WNOHANG) }
+    _, status = wait_for("remote shutdown") { Process.waitpid2(live["pid"], Process::WNOHANG) }
     workers.delete(live["pid"])
+    raise "live worker exited with #{status}" unless status.success?
     raise "premature delivery" if File.exist?(scheduled) || File.exist?(immediate)
     raise "cold worker missing" unless Sidekiq::ProcessSet[cold.identity]
     publish(server)
-    wait_for("scheduled and immediate jobs") { [immediate, scheduled].all? { |p| File.exist?(p) && File.read(p) == "done" } }
+    wait_for("scheduled and immediate jobs") { [immediate, scheduled].all? { |p| File.exist?(p) && File.read(p).include?("done") } }
     raise "Unexpected queue totals" unless Sidekiq::Stats.new.enqueued == 1 && Sidekiq::Stats.new.scheduled_size == 1
     control(web, {"stop" => "1"})
-    wait_for("bulk shutdown") { Process.waitpid(cold["pid"], Process::WNOHANG) }
+    _, status = wait_for("bulk shutdown") { Process.waitpid2(cold["pid"], Process::WNOHANG) }
     workers.delete(cold["pid"])
+    raise "cold worker exited with #{status}" unless status.success?
+    [first, immediate, scheduled].each do |path|
+      raise "Unexpected executions for #{File.basename(path)}" unless File.readlines(path, chomp: true) == %w[started done]
+    end
     Dir["#{dir}/*.log"].each do |path|
       raise "recovery error in #{File.basename(path)}" if File.read(path).match?(/LOADING|ReadTimeout|heartbeat:|ERROR/)
     end

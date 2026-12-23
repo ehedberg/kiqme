@@ -9,8 +9,12 @@ schema versions and malformed records fail startup rather than resetting data.
 ## Storage schema 3
 
 The persistent server owns a primary and a permanent `.ingress` companion.
-Keep the pair together. The primary records the companion ID. The companion
-owns worker records, signals, metrics, saved cardinalities and the v2
+Keep the pair together. A 4 KiB prefix records the companion ID and its
+bitwise complement. Startup checks it before admission, then checks the
+redb pair table after opening the primary. Snapshot files are plain redb.
+First activation installs the prefix via an atomic replacement, so allow
+space for a temporary copy of the restored primary.
+The companion owns worker records, signals, metrics, saved cardinalities and the v2
 ingress journal. Its journal entries contain a logical database byte and
 one or more RESP commands. A transaction occupies one sequence number.
 The primary commits its replay cursor with the corresponding mutations.

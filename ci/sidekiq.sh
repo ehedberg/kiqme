@@ -88,6 +88,9 @@ run_logged() {
 
 run_logged ruby-smoke bundle exec ruby -I../sidekiq/lib examples/sidekiq_smoke.rb
 run_logged worker-smoke bundle exec ruby -I../sidekiq/lib examples/sidekiq_worker_smoke.rb
+if [[ ${KIQME_CI_STORAGE:-memory} == persistent ]]; then
+  run_logged recovery-smoke bundle exec ruby -I../sidekiq/lib examples/sidekiq_recovery_smoke.rb
+fi
 (
   cd ../sidekiq
   run_logged sidekiq-tests bundle exec rake test

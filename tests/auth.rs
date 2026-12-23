@@ -185,6 +185,8 @@ fn invalid_environment_password_fails_before_starting_server() {
 
 #[tokio::test]
 async fn full_recovery_requires_authentication_for_workers_and_replay() {
+    let mut password = [0; 32];
+    getrandom::fill(&mut password).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("data");
     let route = kiqme::store::RecoveryCoordinator::paired(&path, true).unwrap();
@@ -194,7 +196,7 @@ async fn full_recovery_requires_authentication_for_workers_and_replay() {
         Limits::default(),
         1,
         route.clone(),
-        Arc::new(Authentication::new("default", "secret")),
+        Arc::new(Authentication::new("default", password)),
         Default::default(),
     ));
     for args in [
@@ -208,7 +210,7 @@ async fn full_recovery_requires_authentication_for_workers_and_replay() {
     assert!(
         request(
             &mut client,
-            &[b"HELLO", b"3", b"AUTH", b"default", b"secret"]
+            &[b"HELLO", b"3", b"AUTH", b"default", &password]
         )
         .await
         .starts_with(b"%")

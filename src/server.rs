@@ -2,7 +2,7 @@ use crate::resp::{
     Decoder, Limits, Protocol,
     Reply::{self, *},
 };
-use crate::store::{Commands, RecoveryCoordinator, Store, journal_group};
+use crate::store::{Commands, RecoveryCoordinator, Store, Target, journal_group};
 use crate::transaction::{Transaction, valid_arity};
 use bytes::{Buf, BufMut, BytesMut};
 use std::io;
@@ -91,11 +91,8 @@ fn dispatch<'a>(
         b"PING" | b"ECHO" if args.len() == 2 => Bulk(args[1]),
         b"PING" | b"ECHO" => Error("ERR wrong number of arguments"),
         b"CLIENT" if args.len() == 4 && args[1].eq_ignore_ascii_case(b"SETINFO") => Simple("OK"),
-        b"SELECT" if args.len() == 2 => match std::str::from_utf8(args[1])
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-        {
-            Some(i) if i < 16 => {
+        b"SELECT" if args.len() == 2 => match crate::store::selected_db(args[1]) {
+            Some(i) => {
                 *db = i;
                 Simple("OK")
             }
@@ -317,56 +314,51 @@ impl ConnectionState {
                             Error("EXECABORT Transaction discarded because of previous errors.")
                         }
                         Some(tx) => {
-                            if store.admitting() || store.companion().is_some() {
-                                let frames: Vec<Vec<&[u8]>> = tx
-                                    .commands
-                                    .iter()
-                                    .map(|args| args.iter().map(Vec::as_slice).collect())
-                                    .collect();
-                                let any_worker = match store.worker_transaction(*db, &frames) {
-                                    Ok(worker) => worker,
-                                    Err(reply) => {
-                                        reply.encode(*protocol, &mut output)?;
-                                        return Ok(output);
-                                    }
-                                };
-                                if tx.during_replay && !any_worker && !journal_group(&frames) {
+                            let frames: Vec<Vec<&[u8]>> = tx
+                                .commands
+                                .iter()
+                                .map(|args| args.iter().map(Vec::as_slice).collect())
+                                .collect();
+                            let target = match store.plan(*db, &frames, true) {
+                                Ok(target) => target,
+                                Err(reply) => {
+                                    reply.encode(*protocol, &mut output)?;
+                                    return Ok(output);
+                                }
+                            };
+                            if target == Target::Primary {
+                                if tx.during_replay && !journal_group(&frames) {
                                     Error(LOADING).encode(*protocol, &mut output)?;
                                     return Ok(output);
                                 }
-                                if any_worker && let Some(worker) = store.companion() {
-                                    *transaction = Some(tx);
-                                    return worker.with_commands(true, |commands| {
-                                        self.request_inner(args, consumed, limits, id, commands)
-                                    });
-                                }
-                                if !any_worker && !frames.is_empty() && store.admitting() {
+                                if !frames.is_empty() && store.admitting() {
                                     store.admit(*db, &frames)?.encode(*protocol, &mut output)?;
                                     return Ok(output);
                                 }
                             }
-                            // No socket I/O or async waits while the execution gate is held.
-                            // Encode each reply before dropping its owned queued arguments.
-                            output.extend_from_slice(
-                                format!("*{}\r\n", tx.commands.len()).as_bytes(),
-                            );
-                            for args in &tx.commands {
-                                let args: Vec<_> = args.iter().map(Vec::as_slice).collect();
-                                let reply = dispatch(
-                                    &args,
-                                    protocol,
-                                    id,
-                                    Some(store),
-                                    db,
-                                    auth,
-                                    authenticated,
+                            return store.routed(target, |store| {
+                                // No socket I/O or async waits while the execution gate is held.
+                                // Encode each reply before dropping its owned queued arguments.
+                                output.extend_from_slice(
+                                    format!("*{}\r\n", tx.commands.len()).as_bytes(),
                                 );
-                                if reply.is_error() {
-                                    store.metrics().error_replies.inc();
+                                for args in frames {
+                                    let reply = dispatch(
+                                        &args,
+                                        protocol,
+                                        id,
+                                        Some(store),
+                                        db,
+                                        auth,
+                                        authenticated,
+                                    );
+                                    if reply.is_error() {
+                                        store.metrics().error_replies.inc();
+                                    }
+                                    reply.encode(*protocol, &mut output)?;
                                 }
-                                reply.encode(*protocol, &mut output)?;
-                            }
-                            return Ok(output);
+                                Ok(output)
+                            });
                         }
                     },
                     _ => unreachable!(),
@@ -406,29 +398,31 @@ impl ConnectionState {
             return Ok(output);
         }
 
-        if (store.companion().is_some() || store.admitting()) && store.mixed_keys(*db, args) {
-            Error("ERR Cannot mix worker and job keys").encode(*protocol, &mut output)?;
-            return Ok(output);
-        }
-        if let Some(worker) = store.companion() {
-            if store.worker_command(*db, args) {
-                return worker.with_commands(true, |commands| {
-                    self.request_inner(args, consumed, limits, id, commands)
-                });
+        let target = match store.plan(*db, &[args], false) {
+            Ok(target) => target,
+            Err(reply) => {
+                reply.encode(*protocol, &mut output)?;
+                return Ok(output);
             }
-            if cmd == b"FLUSHDB" && args.len() == 1 {
-                worker.with_commands(true, |commands| Ok(commands.execute(*db, &cmd, &[])))?;
-            }
+        };
+        if let Some(worker) = store.companion()
+            && cmd == b"FLUSHDB"
+            && args.len() == 1
+        {
+            worker.with_commands(true, |commands| Ok(commands.execute(*db, &cmd, &[])))?;
         }
-        if store.admitting()
+        if target == Target::Primary
+            && store.admitting()
             && let Some(reply) = store.during_replay(*db, args)?
         {
             reply.encode(*protocol, &mut output)?;
             return Ok(output);
         }
-        dispatch(args, protocol, id, Some(store), db, auth, authenticated)
-            .encode(*protocol, &mut output)?;
-        Ok(output)
+        store.routed(target, |store| {
+            dispatch(args, protocol, id, Some(store), db, auth, authenticated)
+                .encode(*protocol, &mut output)?;
+            Ok(output)
+        })
     }
 }
 

@@ -33,6 +33,8 @@ that sent MULTI alone should send DISCARD or reconnect before retrying.
   oldest unexpired signal in their transaction. Expiry clocks keep running.
 - The Busy page can read live work and process details. SSCAN on queues,
   LLEN on queue keys and ZCARD on schedule, retry and dead use saved data.
+  A maintenance sweep saves changed totals about once a second. Counts
+  can lag or be zero before the first successful sweep.
   LINDEX on the default queue at -1 returns null during recovery. This keeps
   the shared statistics query from reading a job before publication.
 - SCRIPT LOAD accepts the normal scheduler scripts. EVALSHA on schedule and
@@ -49,7 +51,10 @@ that sent MULTI alone should send DISCARD or reconnect before retrying.
 In every persistent mode, reserve `processes`, `process_cleanup`, `dear-leader`,
 Sidekiq process identities and their `:work` and `-signals` keys, and the
 `stat:`, `h|`, `j|` and `it-` prefixes for worker data. Keep worker and
-primary keys in separate commands and transactions. Mixed groups and
+primary keys in separate commands and transactions, including BRPOP.
+A standard hostname:pid:nonce identity takes priority over a queue name.
+An opaque identity can register only if its primary key is known to be
+unused. New opaque identities may see LOADING until publication. Mixed groups and
 transactional FLUSHDB are rejected. Standalone FLUSHDB clears both stores
 in separate commits. A crash between commits can leave a partial flush.
 

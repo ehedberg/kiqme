@@ -32,7 +32,9 @@ pub(crate) fn count(args: &[&[u8]]) -> Option<i64> {
         return None;
     }
     if (cmd.eq_ignore_ascii_case(b"SADD") && *key == b"queues")
-        || (cmd.eq_ignore_ascii_case(b"LPUSH") && key.starts_with(b"queue:"))
+        || (cmd.eq_ignore_ascii_case(b"LPUSH")
+            && key.starts_with(b"queue:")
+            && !routing::worker_key(key))
     {
         Some(values.len() as i64)
     } else if cmd.eq_ignore_ascii_case(b"ZADD")
@@ -477,11 +479,18 @@ impl Store {
             .get(PAIRED)
             .map_err(io::Error::other)?
             .is_some();
+        let mut empty_at_bootstrap = false;
         if !paired {
-            let (primary, _) =
-                crate::persistence::Persistence::open(path, Self::DEFAULT_CACHE_BYTES)?;
+            let (primary, maps) = crate::persistence::Persistence::open(
+                path,
+                Self::DEFAULT_CACHE_BYTES,
+                OpenMode::Bootstrap,
+            )?;
             let (worker, _) = crate::persistence::Persistence::load(journal.clone())?;
+            empty_at_bootstrap = maps.iter().all(HashMap::is_empty);
             primary.pair(ingress.id, &worker)?;
+            drop(primary);
+            crate::persistence::header::install(path, ingress.id)?;
             sync_parent(path)?;
             let tx = worker.begin()?;
             tx.open_table(ID)
@@ -493,20 +502,33 @@ impl Store {
             crate::persistence::Persistence::preflight(path, Some(ingress.id))?;
         }
         let (disk, maps) = crate::persistence::Persistence::load(journal)?;
+        let saved = if full {
+            summary::Summary::load(&disk)?
+        } else {
+            Default::default()
+        };
         Self::from_disk(
             disk,
             maps,
             Shared {
                 ingress: shared.ingress.take(),
                 full,
+                saved,
+                empty_at_bootstrap,
                 ..Default::default()
             },
         )
     }
+    pub(super) fn primary_mode(&self) -> OpenMode {
+        if self.is_persistent() {
+            OpenMode::Paired(self.0.ingress.as_ref().unwrap().id)
+        } else {
+            OpenMode::Standalone
+        }
+    }
     pub(super) fn attach(&self, worker: Store) -> io::Result<()> {
         if worker.is_persistent() {
-            let id = worker.0.ingress.as_ref().unwrap().id;
-            self.0.persistence.as_ref().unwrap().verify_pair(id)?;
+            self.0.summary_dirty.store(true, Ordering::Release);
             self.0.companion.set(worker).map_err(|_| invalid())?;
         }
         Ok(())

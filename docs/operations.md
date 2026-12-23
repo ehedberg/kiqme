@@ -61,9 +61,10 @@ tail recorded before admission, startup stops before replay. Both checks
 must pass before kiqme clears the saved tail, even across repeated restores.
 Preserve both files, including any newly acknowledged jobs, and reconcile
 the mismatched copies before restarting. The cursor check cannot identify every mismatched backup.
-For a dirty primary, redb may require repair before kiqme can verify the
-pair ID. Early admission can precede that verification. Never combine files
-from different backups, even if the filenames match.
+The immutable header lets kiqme verify the pair ID before admission even
+after an unclean shutdown. The cursor check still requires opening the
+primary. Never combine files from different backups, even if the filenames
+match.
 
 A primary open error or incompatible key type stops startup. Preserve both
 files and resolve the underlying problem before retrying. Pipelines and concurrent
@@ -295,7 +296,8 @@ like production data and manage retention yourself.
 
 To restore, stop workers and the old server, copy a completed snapshot to a
 fresh path, then start the same kiqme version with `--data` pointing to that
-copy. All logical databases reflect one committed point when the background
+copy. Allow space for a temporary copy while kiqme installs the pair header.
+All logical databases reflect one committed point when the background
 read starts. Expiration clocks keep running. Jobs popped before that point
 are absent, jobs processed since then may replay, and later enqueues are lost.
 Review scheduled jobs and retries before restarting workers.
