@@ -81,6 +81,21 @@ class PublicationTest(unittest.TestCase):
     def publish(self):
         return release.publish(self.root, self.tag, "v1.0.0", "example/kiqme")
 
+    def test_binary_retry_preserves_image_checksums(self):
+        manifest = "SHA256SUMS-binaries"
+        files = ["one.tar.gz", "two.tar.gz", manifest]
+        for name in files:
+            (self.root / name).write_bytes(name.encode())
+        self.assets["SHA256SUMS"] = b"image"
+        self.assets["one.tar.gz"] = b"one.tar.gz"
+        for _ in range(2):
+            release.upload_missing(self.root, files, "v1.0.0", "example/kiqme", manifest)
+        self.assertEqual(list(self.assets), ["SHA256SUMS", "one.tar.gz", manifest, "two.tar.gz"])
+        self.assertEqual(self.assets["SHA256SUMS"], b"image")
+        self.assets[manifest] = b"conflict"
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            release.upload_missing(self.root, files, "v1.0.0", "example/kiqme", manifest)
+
     def test_interrupted_upload_leaves_tags_untouched(self):
         original = self.run_command
 

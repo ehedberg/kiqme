@@ -1,5 +1,56 @@
 # Running kiqme
 
+## Standalone binaries
+
+Tarballs are available for Linux. On macOS, [run kiqme with Docker or
+build it with Cargo](../README.md#run-on-macos).
+
+Wait for **Release binaries** to finish on the published release. In a new
+directory, set `tag` to the desired release and choose `platform` using
+`uname -sm`.
+
+| Host | Platform |
+| --- | --- |
+| Linux x86_64 | `linux-x86_64-musl` |
+| Linux aarch64 | `linux-aarch64-musl` |
+
+Run the following with Bash and authenticated GitHub CLI. The checksum
+checks the downloaded bytes. The attestation ties the archive to this
+repository's release workflow and tag.
+
+```bash
+set -euo pipefail
+repo=ehedberg/kiqme
+tag=v0.3.0 # replace with a published tag that has binary assets
+platform=linux-x86_64-musl
+dir="kiqme-$tag-$platform"
+archive="$dir.tar.gz"
+gh release download "$tag" --repo "$repo" -p "$archive" -p SHA256SUMS-binaries
+awk -v file="$archive" '$2 == file' SHA256SUMS-binaries > selected.sha256
+if command -v sha256sum >/dev/null; then
+  sha256sum -c selected.sha256
+else
+  shasum -a 256 -c selected.sha256
+fi
+gh attestation verify "$archive" --repo "$repo" \
+  --signer-workflow "$repo/.github/workflows/binaries.yml" --source-ref "refs/tags/$tag"
+tar -xzf "$archive"
+cd "$dir"
+./kiqme --config kiqme.toml.example --check-config
+./kiqme
+```
+
+The default server listens on loopback port 6380 and loses data on exit.
+For persistence, replace the final `./kiqme` command with the following
+so replacing the release directory leaves the database intact.
+
+```sh
+mkdir -p -m 700 ../kiqme-data
+./kiqme --data ../kiqme-data/kiqme.redb
+```
+
+See the extracted README and sample config for more options.
+
 ## Recovery modes
 
 Start with a fresh database. Storage schema 3 requires a permanent companion

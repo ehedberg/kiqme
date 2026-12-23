@@ -1,5 +1,35 @@
 # kiqme project handoff
 
+## Standalone release binaries
+
+[Release binaries](../.github/workflows/binaries.yml) packages both static
+Linux musl targets for published v-prefixed releases.
+The matrix treats Rust warnings as errors and strips symbols before packaging.
+The extracted binaries therefore have fewer symbol names in crash traces.
+Pull requests build and smoke-test both Linux archives. For Apple silicon,
+PRs run `cargo check --release --locked --target aarch64-apple-darwin --bin kiqme`
+on Linux. This checks compilation only. Dry runs and releases package Linux
+archives independently of the Apple check.
+
+To rehearse a release, choose **Actions → Release binaries → Run workflow**.
+Download `kiqme-release-preview` from the run. It contains both tested
+tarballs labeled `v0.0.0-ci` and the verified `SHA256SUMS-binaries` file.
+Manual runs use read-only permissions and skip attestations and publication.
+Both manual runs and releases check the manifest against the collected archives.
+Run `python3 -m unittest discover -s ci -p 'test_release*.py'` and
+`actionlint .github/workflows/binaries.yml` locally.
+
+Before tagging a release, update the package version in Cargo.toml and
+Cargo.lock. Release builds check the extracted binary’s `--version` against
+the tag without its leading `v`. PR and manual runs use a synthetic tag.
+
+For interrupted uploads rerun failed jobs to reuse the tested artifacts.
+The shared uploader checks existing bytes before filling gaps. A full
+rebuild may differ, so investigate conflicts and preserve completed assets.
+The image workflow owns SHA256SUMS and binaries use SHA256SUMS-binaries.
+On the next prerelease, follow the [download checks](operations.md#standalone-binaries)
+for each target and confirm both archive attestations.
+
 ## Kubernetes packaging
 
 The [Helm chart](../charts/kiqme/README.md) deploys a single StatefulSet

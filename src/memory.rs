@@ -144,7 +144,7 @@ fn resident() -> Option<(u64, u64)> {
     // read it only when task_info reports success.
     let result = unsafe {
         libc::task_info(
-            libc::mach_task_self(),
+            mach2::traps::mach_task_self(),
             libc::MACH_TASK_BASIC_INFO,
             info.as_mut_ptr().cast(),
             &mut count,
