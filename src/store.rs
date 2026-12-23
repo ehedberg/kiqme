@@ -842,8 +842,8 @@ mod group_commit_tests {
             .await
             .unwrap();
     }
-    #[tokio::test]
-    async fn final_replay_holds_admission_and_retries_waiting_pipeline_on_primary() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn queued_pipeline_retries_on_primary_while_blocking_journal_close_is_paused() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = tempfile::tempdir().unwrap();
         let route = RecoveryCoordinator::loading(&dir.path().join("journal")).unwrap();
@@ -856,6 +856,16 @@ mod group_commit_tests {
         loading
             .with_commands(true, |c| c.append(&[record]))
             .unwrap();
+        let (closing, close_started) = std::sync::mpsc::channel();
+        let (finish_close, release) = std::sync::mpsc::channel();
+        *loading
+            .0
+            .ingress
+            .as_ref()
+            .unwrap()
+            .pause_close
+            .lock()
+            .unwrap() = Some((closing, release));
         let (waiting, resume) = pause(primary.primary());
         let recovery = tokio::task::spawn_blocking(move || primary.recover());
         ready(waiting).await;
@@ -881,8 +891,24 @@ mod group_commit_tests {
         .unwrap();
         assert!(!task.is_finished());
         resume.send(()).unwrap();
+        ready(close_started).await;
+        // The single async worker and the writer must both be able to make
+        // progress before the blocking recovery thread finishes closing redb.
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!recovery.is_finished());
+        finish_close.send(()).unwrap();
         recovery.await.unwrap().unwrap();
-        task.await.unwrap().unwrap();
+        // Keeping a staging clone alive cannot keep the redb file locked.
+        drop(
+            RecoveryCoordinator::existing(&dir.path().join("journal"))
+                .unwrap()
+                .unwrap(),
+        );
+        drop(loading);
         let mut replies = Vec::new();
         client.read_to_end(&mut replies).await.unwrap();
         assert_eq!(replies, b":2\r\n:3\r\n");

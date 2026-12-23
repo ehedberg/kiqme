@@ -108,8 +108,7 @@ impl RecoveryOwner {
             route.0.ready.cancel();
             Ok(())
         })?;
-        // Release the journal on the recovery thread. In-flight requests that
-        // missed publication retry their unchanged frame on the primary.
+        // The database has already been detached from all staging clones.
         route.0.staging.lock().unwrap().take();
         Ok(primary)
     }

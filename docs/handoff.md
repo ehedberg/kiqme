@@ -16,8 +16,10 @@ exclusive startup ownership before opening a file. It returns a non-clonable
 `RecoveryOwner`. Its consuming `recover()` publishes and returns the primary.
 After failure, reopen from disk with a fresh coordinator. Early sockets and
 the primary share one INFO and Prometheus registry.
-The coordinator releases the staging store after replay even when an idle
-connection or BRPOP survives cutover. Setup commands run without a store
+At cutover the recovery thread detaches the journal from the staging store
+under the admission gate, publishes the primary, then releases the gate
+before closing redb. Even a pending writer holding a staging clone can
+retry on the primary while close runs. Setup commands run without a store
 gate. A rejected MULTI remains inert through EXEC or DISCARD across cutover.
 The [coordinator benchmark](recovery-coordinator.md) counts sends before
 publication, including requests that finish after it.
@@ -26,8 +28,9 @@ New journals are fully initialized before publication without overwriting
 an existing path. Validate existing journals before changing permissions.
 When redb needs repair, validate a temporary copy first. The journal ID table
 stores the ID at key zero and the optional pre-admission tail at key one.
-Persist the bound across restarts until the primary cursor passes validation.
-Clear it durably before replay can advance the cursor. A stale journal cannot
+Persist the bound across restarts until the primary cursor falls between
+the retired sequence and the pre-admission tail, inclusive. Only then clear
+the bound durably before replay can advance the cursor. A stale journal cannot
 hide a missing range by assigning its sequence numbers to fresh enqueues.
 
 On Unix, sync the journal parent before admission and the primary parent
@@ -50,8 +53,9 @@ about 155 to 12,000–13,000 jobs/s with more clients. Sustained 8,000 jobs/s
 kept wire p99 under 7.6 ms. The [rerun after recovery fixes](recovery-hardened.md)
 drained 800 jobs/s at 12,000 offered and fell behind in both 13,000 jobs/s
 trials. The [journal validation rerun](recovery-validated.md) repeated the
-same crossover with 968 jobs/s of net drain at 12,000 offered. Rerun on
-deployment storage.
+same crossover with 968 jobs/s of net drain at 12,000 offered. The
+[blocking close rerun](recovery-close.md) drained 931 jobs/s at that rate
+and had mixed results at 13,000 jobs/s. Rerun on deployment storage.
 
 The [1 GiB SIGKILL comparison](startup-enqueue.md) uses the capacity runner
 with `--compare-enqueue-recovery --drain`. Median first enqueue was 0.414 s

@@ -33,10 +33,11 @@ after a crash during recovery.
 Keep both files together across restarts. Restore snapshots to a fresh path
 without an old journal. A snapshot excludes later ingress. Never run multiple
 instances against the same data or use aliases for its path.
-If the primary cursor exceeds the journal tail recorded before admission,
-startup stops before replay. The bound survives retries. Preserve both files,
-including any newly acknowledged jobs, and reconcile the mismatched copies
-before restarting. The cursor check cannot identify every mismatched backup.
+If the primary cursor is below the journal’s retired sequence or above its
+tail recorded before admission, startup stops before replay. Both checks
+must pass before kiqme clears the saved tail, even across repeated restores.
+Preserve both files, including any newly acknowledged jobs, and reconcile
+the mismatched copies before restarting. The cursor check cannot identify every mismatched backup.
 
 A primary open error or incompatible key type stops startup. Preserve both
 files and resolve the underlying problem before retrying. Pipelines and concurrent
@@ -44,8 +45,11 @@ clients can share a durable journal commit. Replay commits up to 128 commands
 per primary transaction with their sequence cursor. Only cleanup of rows
 already committed to the primary can be deferred. After a crash those rows
 may reappear and the primary cursor prevents replaying them twice. Sustained
-traffic can still delay full readiness. See the [cutover measurements](recovery-validated.md).
-A client retry after losing a reply can still enqueue twice.
+traffic can still delay full readiness. See the [cutover measurements](recovery-close.md).
+After the final durable flush, the recovery thread publishes the primary
+and lets queued producers retry before closing the journal. A
+`journal_close_failed` warning means the next startup may need to repair
+the journal. A client retry after losing a reply can still enqueue twice.
 
 ## Container image
 
