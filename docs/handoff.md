@@ -11,9 +11,9 @@ rendering requires an existing Secret. See the chart guide for recovery.
 Chart 0.1.0 is unsigned. Starting with 0.1.1, update both `appVersion`
 and `annotations.kiqme.io/image-digest` in Chart.yaml when changing servers.
 Use the SHA-256 of the release's `kiqme.index.json` with the `sha256:` prefix.
-PR tests build the checkout. Tag tests verify the rendered image against
-the release index and the image workflow's GitHub attestation, then let
-kind pull it by digest.
+Both PR and tag checks verify the packaged chart's image against the
+release index and the image workflow's GitHub attestation. PR lifecycle
+tests use a local build. Tag tests let kind pull the pinned index.
 
 Run these from the root with Helm 4, kubectl, kind, Docker, Ruby 3.2+
 and Sidekiq 8.1.6. Use a disposable cluster. The test creates a namespace,
@@ -37,9 +37,12 @@ publishing a GitHub Release. The tag push triggers the Helm workflow, which
 tests the package before publishing the same archive to GHCR. Publishing
 release notes for an existing tag does not push it again. The Production
 image workflow skips its jobs for chart releases.
-The publisher checks the tested archive checksum, pulls the pushed manifest
-by digest and compares the downloaded chart with the archive. It signs that
-digest with keyless Cosign and attests the archive and manifest separately.
+Publishing is serialized per tag. The publisher checks the tested checksum,
+looks up the public GHCR manifest and pushes only for a confirmed missing
+version. It pulls by digest and requires identical archive bytes before
+signing with keyless Cosign and attesting the archive and manifest separately.
+If signing fails, rerun the failed job to reuse the original tested artifact
+and published digest. If the bytes differ, publish a new chart version.
 Wait for all steps to succeed. Verify the public pull and the chart guide's
 signed installation steps in a clean namespace before announcing a release.
 

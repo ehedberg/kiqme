@@ -36,6 +36,10 @@ jobs:
             test -f "$archive"
             echo "sha=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           fi
+      - name: Verify pinned server index and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/helm_image.sh kiqme-*.tgz
       - name: Start disposable cluster
         run: |
           curl -fsSL https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 -o kind
@@ -43,11 +47,6 @@ jobs:
           chmod +x kind
           ./kind create cluster --wait 120s
           gem install --user-install --no-document sidekiq -v 8.1.6
-      - name: Verify pinned server index and provenance
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash ci/helm_image.sh kiqme-*.tgz
       - name: Test chart lifecycle
         run: |
           flags=()
@@ -66,6 +65,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: test
+    concurrency: helm-publish-${{ github.ref }}
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
@@ -87,7 +87,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Push and compare the tested archive by OCI digest
+      - name: Publish or resume the tested chart by OCI digest
         id: release
         env:
           ARCHIVE_SHA: ${{ needs.test.outputs.archive-sha }}

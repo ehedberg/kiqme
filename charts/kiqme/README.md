@@ -103,7 +103,7 @@ to verify. See the [server verification guide](https://github.com/ehedberg/kiqme
   Secret and claim and require read access to them in the namespace.
   Protect Helm release records as credentials.
   A fresh install generates a password. Upgrades reuse it.
-- Run `helm uninstall kiqme --cascade foreground --wait` and wait for the
+- Run `helm uninstall kiqme --cascade foreground --wait=legacy` and wait for the
   StatefulSet and pod to disappear. Reinstall with the same name, namespace
   and values. The generated Secret and claim survive by default.
   Retained storage can incur charges. For disposable
