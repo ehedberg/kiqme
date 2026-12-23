@@ -6,7 +6,10 @@
 Linux musl targets and Apple silicon for published v-prefixed releases.
 The matrix treats Rust warnings as errors and strips symbols before packaging.
 The extracted binaries therefore have fewer symbol names in crash traces.
-Pull requests build and smoke-test without publishing.
+Pull requests build and smoke-test both Linux archives. For Apple silicon,
+PRs run `cargo check --release --locked --target aarch64-apple-darwin --bin kiqme`
+on Linux to avoid waiting for a hosted Mac. Only manual runs and releases
+link, package and smoke-test the Apple silicon binary on native macOS.
 
 To rehearse a release, choose **Actions → Release binaries → Run workflow**.
 Download `kiqme-release-preview` from the run. It contains all three tested
