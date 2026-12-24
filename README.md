@@ -12,6 +12,15 @@ acknowledging them. In a [capacity test](docs/memory-capacity.md), it recovered
 and drained **10 GiB of jobs under a 128 MiB container memory limit** after
 a forced shutdown. The test verified all 2,621,440 payloads.
 
+## Install with Cargo
+
+With a recent stable Rust toolchain, build and start an in-memory server.
+
+```sh
+cargo install kiqme --locked
+kiqme
+```
+
 ## Download a standalone Linux binary
 
 Choose a tarball from [GitHub Releases](https://github.com/ehedberg/kiqme/releases)

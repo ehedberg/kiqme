@@ -3,7 +3,10 @@ name = "kiqme"
 version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
-publish = false
+description = "A Redis-compatible server for Sidekiq queues that can grow beyond RAM"
+keywords = ["sidekiq", "redis", "queue", "jobs", "resp"]
+categories = ["database-implementations", "command-line-utilities"]
+include = ["/src/**", "/tests/**", "/examples/*.rs", "/scripts/*.lua", "/LICENSE", "/README.md", "/kiqme.toml.example"]
 repository = "https://github.com/ehedberg/kiqme"
 authors = ["Eric Hedberg <ericjhedberg@gmail.com>"]
 

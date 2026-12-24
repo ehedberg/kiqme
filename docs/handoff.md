@@ -9,13 +9,28 @@ local files only. It never commits, creates tags or publishes releases.
    This updates Cargo.toml and runs `cargo check` to refresh Cargo.lock.
    Review both files, commit them together and merge. Publish a GitHub
    Release tagged `v0.2.0` at the merged commit. Wait for Production image
-   and Release binaries to succeed.
+   and Release binaries to succeed. After crates.io setup, also wait for
+   Publish crate on new server versions.
 2. With GitHub CLI authenticated, run `python3 ci/prepare_release.py chart 0.2.0`.
    This downloads the published image index, verifies the pinned image’s
    attestation for that tag and updates Chart.yaml. To release the chart
    independently, append `--chart-version 0.2.1` to reuse server v0.2.0.
    Review and merge the chart change, then push the matching chart tag
    (for example, `helm-v0.2.0` for chart 0.2.0). Wait for Helm to succeed.
+
+## crates.io
+
+For the initial release, use a clean checkout with the packaging changes.
+Run `cargo publish --dry-run --locked`, then `cargo publish --locked` with
+your crates.io credentials. Configure Trusted Publishing on the kiqme crate
+for GitHub owner `ehedberg`, repository `kiqme`, workflow `crates.yml`.
+Leave the environment blank. No repository token secret is needed.
+
+For subsequent versions, publishing a GitHub Release tagged `v<version>`
+runs [Publish crate](../.github/workflows/crates.yml). The tag must match
+Cargo.toml. Never reuse the manually published version. CI runs the publish
+dry run without credentials. Check `cargo package --list` when adding files
+required at build time, since Cargo.toml explicitly lists package contents.
 
 ## Standalone release binaries
 
