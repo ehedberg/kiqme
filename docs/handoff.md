@@ -1,5 +1,46 @@
 # kiqme project handoff
 
+## Upstream maintenance
+
+Review Dependabot PRs weekly and merge manually after review and green CI.
+Keep auto-merge off. Expedite applicable security fixes and release urgent
+security, data integrity or operational fixes as soon as verified.
+
+- Review grouped Cargo patches briefly. Read changelogs for minor updates.
+  Review breaking changes individually with targeted tests, including
+  incompatible pre-1.0 updates. Check Tokio changes for scheduling, shutdown,
+  cancellation and networking effects.
+- Review redb separately every time. Check format, durability, recovery and
+  migration notes even when the database upgrade test passes.
+- Review grouped GitHub Actions patches and minors together, and major
+  updates individually. Review Docker updates individually. Check toolchain
+  changes for compiler and performance regressions.
+- Keep testing Sidekiq against upstream main. Advance the pinned baseline
+  deliberately after reviewing command and scheduler changes.
+
+Aim for a monthly patch release (for example, 0.2.1) when runtime dependencies,
+the production image or compatible fixes change. Skip months with only CI or
+development changes. Use a minor release (for example, 0.3.0) for features
+or intentional compatibility changes and document any migration steps.
+
+### Database upgrade check
+
+CI builds the latest stable server and the candidate with separate locked
+builds. The stable server writes a disposable database and ingress file.
+After clean shutdown the candidate reads and modifies the data, then restarts
+to verify durability and FIFO order. This covers forward upgrades only.
+Run locally with two built binaries from the repository root.
+
+```sh
+python3 ci/database_upgrade.py /path/to/stable/kiqme target/debug/kiqme
+```
+
+After each stable server release, update the previous server commit SHA and
+tag comment in [CI](../.github/workflows/ci.yml) for the next development
+cycle. Keep the old baseline through release testing. Investigate failures
+before merging. For a deliberate format break, document the upgrade path
+and test the intended behavior before changing the baseline.
+
 ## Prepare a release
 
 Prepare the server and Helm chart in separate commits. The helper edits

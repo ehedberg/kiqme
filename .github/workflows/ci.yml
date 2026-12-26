@@ -54,6 +54,18 @@ jobs:
           cargo test --locked --test persistence -- --ignored
           cargo test --locked --test resource_limits -- --ignored
 
+      - name: Check out previous stable server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 2e4ea0f6bb74df866b5c02b4f4c48896698a065f # v0.2.0
+          path: previous
+          persist-credentials: false
+      - name: Test persistent database upgrade
+        run: |
+          cargo build --locked --bin kiqme --manifest-path previous/Cargo.toml --target-dir previous/target
+          cargo build --locked --bin kiqme
+          python3 ci/database_upgrade.py previous/target/debug/kiqme target/debug/kiqme
+
   sidekiq:
     name: Sidekiq / ${{ matrix.sidekiq.name }} / ${{ matrix.storage }}
     runs-on: ubuntu-24.04
