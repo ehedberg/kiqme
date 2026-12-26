@@ -1,4 +1,5 @@
 """Exercise the extracted download on its native runner."""
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import socket
@@ -20,11 +21,12 @@ def check_target(binary, target):
         raise ValueError("Linux release must be statically linked")
 
 
-def serve(root, args, request, reply):
+@contextmanager
+def running_server(binary, root, args):
     with socket.socket() as port:
         port.bind(("127.0.0.1", 0))
         address = port.getsockname()
-    with subprocess.Popen(["./kiqme", *args, "--bind", f"127.0.0.1:{address[1]}"],
+    with subprocess.Popen([binary, *args, "--bind", f"127.0.0.1:{address[1]}"],
                           cwd=root) as process:
         try:
             deadline = time.monotonic() + 20
@@ -38,12 +40,17 @@ def serve(root, args, request, reply):
                     time.sleep(0.1)
             with conn, conn.makefile("rb") as reader:
                 expect(command(conn, reader, "PING"), b"+PONG\r\n")
-                expect(command(conn, reader, *request), reply)
+                yield conn, reader
             process.terminate()
             expect(process.wait(timeout=40), 0)
         finally:
             if process.poll() is None:
                 process.kill()
+
+
+def serve(root, args, request, reply):
+    with running_server("./kiqme", root, args) as (conn, reader):
+        expect(command(conn, reader, *request), reply)
 
 
 def check_version(binary, release_tag):

@@ -24,6 +24,35 @@ the companion tables. On restore to a fresh path, kiqme copies those
 tables into the new companion before committing the new identity.
 See [recovery modes](operations.md#recovery-modes).
 
+## Schema migration policy
+
+Schema 3 (kiqme v0.2.0) is the first schema covered by our forward
+upgrade commitment. Future releases must provide an upgrade path from
+schema 3 and each subsequent released schema. Schemas 1 and 2 remain
+unsupported. Storage schema numbers advance independently of kiqme
+release versions and redb file format versions.
+
+There is no migration command today. Introduce the migration framework
+when schema 4 is needed, with these requirements.
+
+- Apply handwritten Rust migrations in order, one schema version at a
+  time. Keep released steps immutable. Correct mistakes in a new step.
+- Commit each database's changes and corresponding version marker in
+  the same transaction. A redb transaction cannot cover both files.
+  For changes spanning the pair, use a crash-safe, resumable procedure
+  or convert offline into a new pair while preserving the originals.
+  Never serve a partially migrated pair.
+- Provide a read-only check for pending steps. Require an explicit
+  offline migration for expensive or irreversible changes. Document
+  backup, disk space, downtime and recovery requirements in release notes.
+- Keep rejecting unknown newer schemas without modifying the data.
+  Migrations are forward-only. To roll back, restore the pre-upgrade
+  pair together with the previous server. Writes made after the backup
+  will be absent.
+- Test upgrades with data written by released servers. Verify the full
+  chain from schema 3, restart after migration, and test interruption
+  and recovery for changes spanning both files.
+
 ## Direct lists
 
 This branch replaces resident persistent list payloads with direct redb access.
