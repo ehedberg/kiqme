@@ -38,8 +38,10 @@ python3 ci/database_upgrade.py /path/to/stable/kiqme target/debug/kiqme
 After each stable server release, update the previous server commit SHA and
 tag comment in [CI](../.github/workflows/ci.yml) for the next development
 cycle. Keep the old baseline through release testing. Investigate failures
-before merging. For a deliberate format break, document the upgrade path
-and test the intended behavior before changing the baseline.
+before merging. Follow the [schema migration policy](storage.md#schema-migration-policy)
+starting with schema 3. When schema 4 is needed, implement the migration
+framework and add coverage for the full upgrade path from schema 3 before
+advancing the rolling CI baseline.
 
 ## Prepare a release
 
